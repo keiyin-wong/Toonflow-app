@@ -1,6 +1,6 @@
 <template>
   <el-card class="balanceCard toonflowBalance" shadow="never" :bodyStyle="{ padding: '0' }">
-    <el-popover v-model:visible="balanceVisible" trigger="click" placement="bottom-end" :width="360" :popperStyle="{ maxWidth: 'calc(100vw - 32px)' }" :showArrow="false" @show="refreshPreview">
+    <el-popover v-model:visible="balanceVisible" trigger="click" placement="bottom-end" :width="360" :popperStyle="{ maxWidth: 'calc(100vw - 32px)' }" :showArrow="false">
       <template #reference>
         <el-button class="balanceTrigger" text :aria-busy="loading" :aria-expanded="balanceVisible" :title="error || '账户余额'" aria-label="账号与余额">
           <span class="balanceRow"><span class="providerLabel">Toonflow</span><span class="balanceAmount">{{ balanceText }}</span></span>
@@ -65,7 +65,7 @@ function formatMoney(value?: number) {
 }
 
 async function refreshPreview() {
-  if (!props.token || document.hidden) return;
+  if (!props.token) return;
   controller?.abort();
   const request = new AbortController();
   const token = props.token;
@@ -104,13 +104,8 @@ watch(() => props.token, () => {
   loading.value = false;
   void refreshPreview();
 }, { immediate: true, flush: "sync" });
-watch(() => sharedBalance.value?.revision, () => void refreshPreview());
-window.addEventListener("focus", refreshPreview);
-document.addEventListener("visibilitychange", refreshPreview);
 onBeforeUnmount(() => {
   controller?.abort();
-  window.removeEventListener("focus", refreshPreview);
-  document.removeEventListener("visibilitychange", refreshPreview);
 });
 </script>
 

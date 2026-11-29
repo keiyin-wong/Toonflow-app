@@ -26,7 +26,7 @@ const balanceSchema = z.object({
   keyBalance: z.number().finite().nullable().optional(),
   totalConsumption: z.number().finite().optional(), totalRecharge: z.number().finite().optional(),
 });
-// ACT: 单进程内存余额快照；生成结束后向供应商刷新，多进程部署时需共享刷新状态。
+// ACT: 单进程内存余额快照；只在前端请求时向供应商刷新，多进程部署时需共享刷新状态。
 const accounts = new Map<string, Account>();
 const prices = new Map<string, { expires: number; value: Promise<ProviderPrice | null> }>();
 const accountSecret = randomBytes(32);
@@ -155,9 +155,8 @@ export function beginGeneration(provider: RuntimeProvider) {
   return () => {
     if (finished) return;
     finished = true;
+    // 生成结束不自动查询余额，只作废进行中的旧结果；余额由用户点击刷新。
     account.epoch++;
-    account.refreshRequested = true;
-    void refresh(account).catch(() => {});
   };
 }
 

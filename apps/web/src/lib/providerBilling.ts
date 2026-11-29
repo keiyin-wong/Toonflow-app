@@ -3,7 +3,6 @@ import axios from "axios";
 import { onScopeDispose, ref, watch } from "vue";
 import type { ProviderBalance } from "@toonflow/providers";
 import { multiTenantEnabled, settings, toonflowAccountToken } from "@/stores/settings";
-import { useWorkspaceStore } from "@/stores/workspace";
 
 type BalanceSnapshot = { accountId: string; balance: ProviderBalance | null; revision: number };
 
@@ -24,6 +23,7 @@ async function getProviderBalance(providerId: string, signal?: AbortSignal) {
 type BalanceProvider = { id: string; label: string; supportsBalance?: boolean };
 type BalanceEntry = BalanceSnapshot & { id: string; label: string; configKey: string; loading: boolean; error: string };
 export const providerBalances = ref<BalanceEntry[]>([]);
+const attempted = new WeakSet<BalanceEntry>();
 const balanceRequests = new Map<string, { entry: BalanceEntry; controller: AbortController; signal: AbortSignal; pending: Promise<void> }>();
 
 function applySnapshot(snapshot: BalanceSnapshot) {
@@ -65,7 +65,6 @@ export function refreshProviderBalance(providerId: string, signal?: AbortSignal)
 }
 
 export function useProviderBalances() {
-  const workspaceStore = useWorkspaceStore();
   let providers: BalanceProvider[] = [];
   let request: AbortController | undefined;
   const connections = new Map<string, EventSource>();
@@ -128,7 +127,7 @@ export function useProviderBalances() {
   }
 
   async function refresh() {
-    if (disposed || multiTenantEnabled.value || document.visibilityState === "hidden") return;
+    if (disposed || multiTenantEnabled.value) return;
     if (request) { refreshRequested = true; return; }
     refreshRequested = false;
     const controller = new AbortController();
@@ -139,11 +138,13 @@ export function useProviderBalances() {
       if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取媒体供应商失败");
       providers = data.data;
       syncProviders();
-      const pending = [...providerBalances.value];
+      // 余额只在首次出现时查询一次，之后仅在用户点击时刷新。
+      const pending = providerBalances.value.filter(entry => !attempted.has(entry));
       // 多供应商分批查询，不让一次显示占满所有 HTTP 连接。
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
         let entry: BalanceEntry | undefined;
         while (!controller.signal.aborted && (entry = pending.shift())) {
+          attempted.add(entry);
           await refreshProviderBalance(entry.id, controller.signal);
         }
       }));
@@ -169,7 +170,7 @@ export function useProviderBalances() {
   }
 
   function scheduleRefresh() {
-    if (multiTenantEnabled.value || document.visibilityState === "hidden") return;
+    if (multiTenantEnabled.value) return;
     clearTimeout(timer);
     // ACT: 合并同一次窗口显示事件；多画布共用工作区这一处监听。
     timer = setTimeout(() => void refresh(), 200);
@@ -190,15 +191,11 @@ export function useProviderBalances() {
   watch(() => providerBalances.value.map(entry => entry.accountId).join(","), scheduleSubscribe);
   watch(multiTenantEnabled, invalidate, { flush: "sync" });
   watch(() => JSON.stringify(settings.value.mediaProviderConfigs), invalidate, { immediate: true, flush: "sync" });
-  watch(() => workspaceStore.project?.lastOpenedAt, scheduleRefresh);
   const refreshProvider = (event: WindowEventMap["toonflow:plugin-installed"]) => {
     if (event.detail.type === "provider") invalidate();
   };
-  window.addEventListener("pageshow", scheduleRefresh);
-  window.addEventListener("focus", scheduleRefresh);
   window.addEventListener("toonflow:plugin-installed", refreshProvider);
   window.addEventListener("toonflow:provider-config-changed", invalidate);
-  document.addEventListener("visibilitychange", scheduleRefresh);
   onScopeDispose(() => {
     disposed = true;
     clearTimeout(timer);
@@ -207,11 +204,8 @@ export function useProviderBalances() {
     for (const request of balanceRequests.values()) request.controller.abort();
     for (const connection of connections.values()) connection.close();
     connections.clear();
-    window.removeEventListener("pageshow", scheduleRefresh);
-    window.removeEventListener("focus", scheduleRefresh);
     window.removeEventListener("toonflow:plugin-installed", refreshProvider);
     window.removeEventListener("toonflow:provider-config-changed", invalidate);
-    document.removeEventListener("visibilitychange", scheduleRefresh);
   });
 }
 
