@@ -436,6 +436,31 @@ async function runGeneration(context: ProviderContext, kind: "image" | "video", 
   return pollAndDownload(context, projectId, submitId, kind);
 }
 
+// 深度动作捕捉不是生成模型：上传视频建成画布节点，再提交 node depth-capture video；结果按 submitId 轮询，与普通生成共用恢复逻辑。
+const depthCaptureModel = "depth_capture";
+
+async function runDepthCapture(context: ProviderContext, request: ReferencedVideoRequest): Promise<MediaAsset[]> {
+  const source = request.videos?.[0];
+  if (!source) throw Object.assign(new Error("深度动作捕捉需要一段参考视频（最长 30 秒）"), { code: "MEDIA_TASK_FAILED" });
+  const { creditCeiling } = cfg(context);
+  const projectId = await bridge(context);
+  const resourceId = await uploadMedia(context, source, projectId, "toonflow depth source");
+  const created = await cli<{ node?: { nodeId?: string } }>(context, [
+    "node", "create", "video", "--resource-id", resourceId, "--import-kind", "local_upload", "--title", "toonflow 深度源", "--project-id", projectId, "--format", "json",
+  ], { timeoutMs: 300_000 });
+  const sourceNodeId = created.node?.nodeId;
+  if (!sourceNodeId) throw Object.assign(new Error("Dreamina 源视频节点创建失败：未返回 nodeId"), { code: "MEDIA_TASK_FAILED" });
+  const resolution = String(request.resolution ?? "").toLowerCase() === "720p" ? "720p" : "480p";
+  const submitId = uuid();
+  const submitted = await cli<{ items?: { nodeId?: string; state?: string }[] }>(context, [
+    "node", "depth-capture", "video", "--node-id", sourceNodeId, "--resolution", resolution, "--yes",
+    "--credit-ceiling", String(creditCeiling), "--submit-id", submitId, "--project-id", projectId, "--format", "json",
+  ], { timeoutMs: 300_000 });
+  const nodeId = submitted.items?.[0]?.nodeId ?? sourceNodeId;
+  await context.saveTaskData?.({ kind: "video", projectId, nodeId, submitId } satisfies ProviderTaskData);
+  return pollAndDownload(context, projectId, submitId, "video");
+}
+
 function resolveVideoMode(mode: VideoMode | undefined, request: ReferencedVideoRequest) {
   const frames = [
     ...(request.firstFrame ? ["first"] : []),
@@ -493,7 +518,7 @@ function videoRefsAndPrompt(request: ReferencedVideoRequest, cliMode: "t2v" | "m
 export default {
   id: "dreamina",
   label: "即梦 Dreamina",
-  version: "1.0.0",
+  version: "1.1.0",
   readme: `## 即梦 Dreamina（本地 CLI）
 
 通过 [Dreamina Canvas CLI](https://dreamina.capcut.com/canvas-cli/install.ps1) 使用即梦的图片与视频模型，生成与计价使用你自己的即梦账号积分。
@@ -509,7 +534,8 @@ export default {
 - 估价：改参数时按当前模型与档位显示预计积分（Dreamina 官方报价，不生成、不扣费）；
 - 生成：真实扣积分，超过「单次生成积分上限」会自动停止并提示；
 - 生成结果同时会保存在 Dreamina 的桥接画布（可在即梦网页端查看与继续编辑）；
-- 「生成方式」选手动时，Toonflow 只把参考素材和参数放到桥接画布上（节点名「toonflow 待生成」），不扣积分；你在即梦网页打开桥接画布、按需开启 Unlimited 并点生成，完成后结果自动回到 Toonflow。网页生成失败可直接重试，Toonflow 会继续等待（最长 24 小时，可随时取消）。`,
+- 「生成方式」选手动时，Toonflow 只把参考素材和参数放到桥接画布上（节点名「toonflow 待生成」），不扣积分；你在即梦网页打开桥接画布、按需开启 Unlimited 并点生成，完成后结果自动回到 Toonflow。网页生成失败可直接重试，Toonflow 会继续等待（最长 24 小时，可随时取消）。
+- 「深度动作捕捉」：选一段参考视频（最长 30 秒），输出同长度的深度视频，分辨率 480p / 720p（短边）。它不走生成方式设置，提交即运行（需要 CLI 1.4.0+）；提示词不会使用，随便填。`,
   rules,
   models: [
     {
@@ -639,6 +665,13 @@ export default {
       imageRatios: ["16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16"],
     },
     {
+      id: "depth_capture",
+      label: "深度动作捕捉（视频转深度）",
+      type: "video",
+      mode: [["videoReference:1"]],
+      durationResolutionMap: [{ duration: [], resolution: ["480p", "720p"] }],
+    },
+    {
       id: "wan_3.0",
       label: "Wan 3.0",
       type: "video",
@@ -650,6 +683,9 @@ export default {
   async getPrice(request: ProviderPriceRequest): Promise<ProviderPrice | null> {
     if (request.type === "audio") return null;
     const context = this as ProviderContext;
+    if (request.model === depthCaptureModel) {
+      return { price: "提交时报价", tips: `深度动作捕捉无法预先估价；提交时超过单次积分上限（${cfg(context).creditCeiling}）会停止` };
+    }
     if (request.type === "image") {
       const imageReferenceCount = request.images?.length ?? 0;
       const quote = await quoteParams(context, "image", {
@@ -710,6 +746,7 @@ export default {
   },
   async generateVideo(request: ReferencedVideoRequest): Promise<MediaAsset[]> {
     const context = this as ProviderContext;
+    if (request.model === depthCaptureModel) return runDepthCapture(context, request);
     const projectId = await bridge(context);
     const cliMode = resolveVideoMode(request.mode, request);
     const uploaded = await uploadVideoReferences(context, request, projectId);
