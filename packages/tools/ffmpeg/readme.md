@@ -26,6 +26,18 @@
 
 `options` 对应宿主支持的 fluent 构造选项：`source`、`cwd`、`niceness`、`priority`、`stdoutLines`、`timeout`。`steps` 支持宿主已有的全部配置方法和别名；`args` 中的 JSON 值保持原样，`undefinedArgs` 可指定要传入 `undefined` 的位置。
 
+## 视频截帧查看（videoFrames）
+
+让 Agent 直接“看”视频画面：按时间点或均匀截取若干帧，保存为 JPG（默认 `assets/frames/<视频名>-<时间戳>/`），并把图片作为工具结果返回给模型。用于检查生成视频里的动作、左右手、道具、站位是否符合提示词。
+
+```json
+{ "path": "assets/EP01-C02.mp4", "count": 6 }
+{ "path": "assets/EP01-C02.mp4", "times": [0.5, 3, 6.5], "width": 800 }
+{ "path": "assets/EP01-C02.mp4", "count": 9, "sheet": true }
+```
+
+`sheet: true` 会把所有帧拼成一张网格图，省 token。模型需要支持图片输入才能看到截图；不支持时只能拿到保存路径。
+
 ## 原生能力与执行
 
 - 不另设 FFmpeg 参数白名单，不拆分或重写 `inputOptions`、`outputOptions`、滤镜参数。
