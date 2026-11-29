@@ -18,6 +18,25 @@
       @close="visible = false">
       <template #actions><slot name="menuActions" /></template>
     </agentMenu>
+    <nav v-if="tabs.length > 1" class="agentTabs" role="tablist" aria-label="已打开的对话">
+      <div
+        v-for="item in tabs"
+        :key="item.key"
+        class="agentTab"
+        :class="{ selected: item.key === activeTabKey }"
+        role="tab"
+        tabindex="0"
+        :aria-selected="item.key === activeTabKey"
+        :title="tabName(item)"
+        @click="selectTab(item)"
+        @keydown.enter.prevent="selectTab(item)"
+        @mousedown.middle.prevent="closeTab(item)">
+        <span class="agentTabName">{{ tabName(item) }}</span>
+        <button class="agentTabClose" type="button" :aria-label="`关闭标签 ${tabName(item)}`" title="关闭标签" @click.stop="closeTab(item)">
+          <icon-x :size="12" />
+        </button>
+      </div>
+    </nav>
     <conversation
       v-for="item in conversations"
       v-show="item.key === conversationKey"
@@ -41,6 +60,7 @@ import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } f
 import axios from "axios";
 import { translate } from "@toonflow/i18n/vue";
 import { ElMessage } from "element-plus";
+import { IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { stopAgent } from "@/lib/agentControl";
@@ -61,6 +81,54 @@ const name = computed(() => {
   return value && value !== "新对话" ? value : translate("新对话");
 });
 const sessionFile = computed(() => selectedConversation.value?.file);
+// 标签只列顶层对话；子 Agent 归属其父对话的标签。
+const tabs = computed(() => conversations.value.filter(item => !item.parentFile));
+const activeTabKey = computed(() => {
+  let item = selectedConversation.value;
+  for (let depth = 0; item?.parentFile && depth < 16; depth++) {
+    const parent: OpenConversation | undefined = conversations.value.find(entry => entry.file === item!.parentFile);
+    if (!parent) break;
+    item = parent;
+  }
+  return item?.key;
+});
+
+function tabName(item: OpenConversation) {
+  return item.name && item.name !== "新对话" ? item.name : translate("新对话");
+}
+
+function selectTab(item: OpenConversation) {
+  if (loading.value || historyLoading.value) return;
+  conversationKey.value = item.key;
+}
+
+function descendantsOf(item: OpenConversation) {
+  const result: OpenConversation[] = [];
+  const pending = [item];
+  while (pending.length) {
+    const current = pending.pop()!;
+    for (const child of conversations.value) {
+      if (current.file && child.parentFile === current.file && !result.includes(child)) {
+        result.push(child);
+        pending.push(child);
+      }
+    }
+  }
+  return result;
+}
+
+function closeTab(item: OpenConversation) {
+  if (loading.value || historyLoading.value || tabs.value.length <= 1) return;
+  const closing = [item, ...descendantsOf(item)];
+  if (closing.some(entry => conversationRefs.get(entry.key)?.getRunId())) return ElMessage.warning("该对话正在生成回复，请先停止后再关闭");
+  const index = tabs.value.indexOf(item);
+  if (closing.some(entry => entry.key === conversationKey.value)) {
+    const next = tabs.value[index + 1] ?? tabs.value[index - 1];
+    if (next) conversationKey.value = next.key;
+  }
+  conversations.value = conversations.value.filter(entry => !closing.includes(entry));
+  for (const entry of closing) pendingEvents.delete(entry.key);
+}
 const workspaceStore = useWorkspaceStore();
 let projectDirectory = workspaceStore.project?.directory;
 const history = ref<AgentHistory[]>([]);
@@ -383,5 +451,68 @@ onBeforeUnmount(() => {
   overflow: hidden;
   font-size: 13px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  .agentTabs {
+    display: flex;
+    flex-shrink: 0;
+    gap: 4px;
+    margin: 8px 12px 0;
+    padding-bottom: 2px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .agentTab {
+    display: flex;
+    flex: 0 1 160px;
+    align-items: center;
+    gap: 4px;
+    min-width: 72px;
+    height: 26px;
+    padding: 0 4px 0 10px;
+    border: 1px solid transparent;
+    border-radius: 13px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+
+    &:hover { background: var(--el-fill-color-light); color: var(--el-text-color-regular); }
+    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+    &.selected {
+      border-color: var(--el-border-color-light);
+      background: var(--el-fill-color);
+      color: var(--el-text-color-primary);
+    }
+
+    .agentTabName {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .agentTabClose {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      opacity: 0;
+
+      &:hover { background: var(--el-fill-color-darker); }
+      &:focus-visible { opacity: 1; outline: 2px solid var(--el-color-primary); }
+    }
+
+    &:hover .agentTabClose, &.selected .agentTabClose { opacity: 1; }
+  }
 }
 </style>
