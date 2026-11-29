@@ -29,6 +29,10 @@
         <div v-if="inputTokens > 0" class="contextTokens"><span>缓存命中</span><span>{{ (stats.tokens.cacheRead / inputTokens * 100).toFixed(1) }}%</span></div>
         <div v-if="stats.tokensPerSecond !== undefined" class="contextTokens"><span>生成速度</span><span>{{ stats.tokensPerSecond.toFixed(1) }} tok/s</span></div>
       </div>
+      <div class="contextCompact">
+        <el-button size="small" :disabled="!canCompact" :loading="compacting" @click="visible = false; emit('compact')">压缩上下文</el-button>
+        <span class="contextHint">{{ compactHint }}</span>
+      </div>
     </div>
   </el-popover>
 </template>
@@ -37,7 +41,9 @@
 import { computed } from "vue";
 import type { AgentContext, AgentStats } from "@toonflow/server/agent/types";
 
-const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean }>();
+const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean; canCompact: boolean; compacting: boolean }>();
+const emit = defineEmits<{ compact: [] }>();
+const compactHint = computed(() => props.compacting ? "正在压缩…" : props.canCompact ? "把较早的对话总结成摘要；也可输入 /compact 加说明" : "回复结束后才能压缩");
 const visible = defineModel<boolean>("visible", { default: false });
 const contextPercent = computed(() => (props.usage?.tokens ?? 0) / props.contextWindow * 100);
 const contextColor = computed(() => contextPercent.value >= 90 ? "var(--el-color-danger)" : contextPercent.value >= 75 ? "var(--el-color-warning)" : "var(--el-color-primary)");
@@ -50,6 +56,16 @@ const inputTokens = computed(() => props.stats ? props.stats.tokens.input + prop
     display: flex;
     flex-direction: column;
     gap: 12px;
+
+    .contextCompact {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px solid var(--el-border-color-extra-light);
+
+      .contextHint { line-height: 1.4; }
+    }
 
     .contextStats {
       display: flex;

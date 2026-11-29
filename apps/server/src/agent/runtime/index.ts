@@ -537,3 +537,4 @@ export async function run(
 
 export * from "@/agent/runtime/sessions";
 export { agentMentionsSchema } from "@/agent/runtime/mentions";
+export * from "@/agent/runtime/compact";

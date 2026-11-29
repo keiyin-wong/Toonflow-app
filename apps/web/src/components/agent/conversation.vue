@@ -55,6 +55,9 @@
       :contextUsage="contextUsage"
       :stats="stats"
       :contextWindow="contextWindow"
+      :canCompact="canCompact"
+      :compacting="compacting"
+      @compact="compactContext()"
       @submit="submitMessage"
       @stop="stopMessage" />
   </div>
@@ -206,7 +209,62 @@ function receiveEvent(event: AgentEvent) {
 
 defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value });
 
-function submitMessage(mode?: "steer" | "followUp") {
+const canCompact = computed(() => !!directory && !!props.sessionFile && props.active && !locked.value && !remoteRunning.value
+  && !compacting.value && editingId.value === undefined && messages.value.length > 0);
+
+// 手动压缩上下文：把较早的对话交给模型总结成摘要，之后的回复只带摘要和最近的消息。
+async function compactContext(instructions?: string) {
+  if (!canCompact.value) {
+    ElMessage.warning(busy.value || remoteRunning.value ? "回复结束后才能压缩上下文" : "当前对话还不能压缩");
+    return false;
+  }
+  if (!selectedModelChoice.value) { ElMessage.warning("请先选择模型"); return false; }
+  const sessionFile = props.sessionFile;
+  compacting.value = true;
+  try {
+    await refreshModelChoices(true);
+    const model = selectedModelChoice.value;
+    if (!model) throw new Error("请先选择模型");
+    const { data } = await axios.post<{ code: number; message?: string; data: {
+      tokensBefore?: number; tokensAfter?: number; stats: AgentConversation["stats"]; contextUsage: AgentConversation["contextUsage"];
+    } }>("/api/agent/compact", {
+      directory, sessionFile, providerId: model.providerId, modelId: model.modelId,
+      thinkingLevel: reasoningEffort.value || undefined, instructions: instructions?.trim() || undefined,
+    }, { headers: { "Accept-Language": locale.value, "x-toonflow-workspace": "1" }, timeout: 10 * 60 * 1000 });
+    if (data.code !== 200) throw new Error(data.message || "压缩上下文失败");
+    if (props.sessionFile === sessionFile) {
+      stats.value = data.data.stats;
+      contextUsage.value = data.data.contextUsage;
+    }
+    const { tokensBefore, tokensAfter } = data.data;
+    ElMessage.success(tokensBefore != null && tokensAfter != null
+      ? `上下文已压缩：约 ${tokensBefore.toLocaleString()} → ${tokensAfter.toLocaleString()} tok`
+      : "上下文已压缩");
+    return true;
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    ElMessage.error(message || (error instanceof Error ? error.message : "压缩上下文失败"));
+    return false;
+  } finally {
+    compacting.value = false;
+  }
+}
+
+async function submitCompactCommand() {
+  const instance = input.value;
+  const draft = instance?.getDraft();
+  const command = /^\/compact(?:\s+([\s\S]*))?$/.exec(draft?.prompt.trim() ?? "");
+  if (!instance || !draft || !command) return false;
+  if (draft.attachments.length || draft.mentionedIds.length) {
+    ElMessage.warning("/compact 只能带文字说明，请先移除附件和提及");
+    return true;
+  }
+  if (await compactContext(command[1])) await instance.clearDraft();
+  return true;
+}
+
+async function submitMessage(mode?: "steer" | "followUp") {
+  if (editingId.value === undefined && await submitCompactCommand()) return;
   if (busy.value || remoteRunning.value) return sendQueuedMessage(mode ?? "followUp");
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
 }
