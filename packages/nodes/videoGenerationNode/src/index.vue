@@ -67,7 +67,7 @@
             @update:modelValue="selectModel"
             @visibleChange="(visible: boolean) => visible && loadModels().catch((error) => showNodeError(error, '模型读取失败'))">
             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
-            <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+            <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :providerLabel="selectedModel?.providerLabel" :modelId="selectedModel?.modelId" /></template>
             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
               <el-option
                 v-for="item in provider.models"
@@ -199,8 +199,8 @@ function getDurations(choice: NodeMediaModel) {
 }
 
 function getResolutions(choice: NodeMediaModel, duration?: number) {
-  // ACT: 当前视频分辨率使用 p 单位；出现其他单位时再统一换算。
-  return [...new Set((choice.durationResolutionMap ?? []).filter((item) => item.duration.includes(duration!)).flatMap((item) => item.resolution))]
+  // ACT: 当前视频分辨率使用 p 单位；出现其他单位时再统一换算。duration 为空数组表示时长跟随输入（如放大），不提供时长选项。
+  return [...new Set((choice.durationResolutionMap ?? []).filter((item) => !item.duration.length || item.duration.includes(duration!)).flatMap((item) => item.resolution))]
     .sort((left, right) => (Number.parseFloat(left) || Infinity) - (Number.parseFloat(right) || Infinity));
 }
 // ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧。
@@ -221,6 +221,10 @@ watch([selectedModel, () => data.value.duration], ([choice]) => {
   if (!resolutions.includes(data.value.resolution)) data.value.resolution = resolutions[0] ?? "";
   if (!ratioOptions.includes(data.value.ratio)) data.value.ratio = "9:16";
   if (choice.audio !== "optional") data.value.generateAudio = choice.audio === true;
+}, { flush: "sync" });
+// ACT: 从声音固定的模型换到可选声音的模型时恢复默认开启，避免沿用被上一个模型强制关闭的值。
+watch(selectedModel, (choice, previous) => {
+  if (choice?.audio === "optional" && previous && previous.audio !== "optional") data.value.generateAudio = true;
 }, { flush: "sync" });
 const modelGroups = computed(() => groupNodeModels(models.value));
 function getGenerationPrompt(prompt: string, references = refList.value) {

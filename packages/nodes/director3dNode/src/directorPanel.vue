@@ -33,7 +33,7 @@
       <div class="inputContent"><slot name="input" /></div>
       <div class="inputActions">
         <modelSelect :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" size="small" :loading="modelsLoading" filterable placeholder="选择模型" aria-label="生成模型" @update:modelValue="model = $event" @visibleChange="$event && emit('loadModels')">
-          <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+          <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :providerLabel="selectedModel?.providerLabel" :modelId="selectedModel?.modelId" /></template>
           <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
             <el-option v-for="item in provider.models" :key="item.modelId" :label="item.label" :value="getNodeModelKey(item)">
               <modelLabel :label="item.label" :providerId="item.providerId" :modelId="item.modelId" />

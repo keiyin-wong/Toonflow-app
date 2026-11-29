@@ -6,7 +6,7 @@
       <template v-if="models.length">
         <div class="errorLabel">用于解释错误的文本模型</div>
         <el-select v-model="modelValue" filterable size="small" :disabled="explaining" placeholder="请选择能正常使用的文本模型" aria-label="用于解释错误的文本模型">
-          <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+          <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :providerLabel="selectedModel?.providerLabel" :modelId="selectedModel?.modelId" /></template>
           <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
             <el-option v-for="item in provider.models" :key="item.modelId" :label="item.label" :value="getNodeModelKey(item)">
               <modelLabel :label="item.label" :providerId="item.providerId" :modelId="item.modelId" />

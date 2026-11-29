@@ -71,7 +71,8 @@ const durations = computed(() => [...new Set(mappings.value.flatMap(item => item
 const resolutions = computed(() => resolutionsFor(duration.value));
 
 function resolutionsFor(value: number | undefined) {
-  return [...new Set(mappings.value.filter(item => value !== undefined && item.duration.includes(value)).flatMap(item => item.resolution))];
+  // duration 为空数组表示时长跟随输入（如放大），不提供时长选项。
+  return [...new Set(mappings.value.filter(item => !item.duration.length || (value !== undefined && item.duration.includes(value))).flatMap(item => item.resolution))];
 }
 
 function ratioStyle(value: string) {

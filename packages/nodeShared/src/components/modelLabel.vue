@@ -2,15 +2,18 @@
   <span class="modelLabel">
     <modelIcon v-if="modelId && modelIcon" :model="modelId" aria-hidden="true" />
     <span class="labelText">{{ label }}</span>
-    <el-tag v-if="providerId?.toLowerCase() === 'toonflow'" class="officialTag" type="info" size="small" effect="plain">官方</el-tag>
+    <el-tag v-if="isOfficial" class="officialTag" type="info" size="small" effect="plain">官方</el-tag>
+    <el-tag v-else-if="providerLabel" class="providerTag" type="info" size="small" effect="plain" :title="providerLabel">{{ providerLabel }}</el-tag>
   </span>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { ElTag } from "element-plus";
 import * as modelIcons from "@toonflow/model-icons";
 
-defineProps<{ label: string; providerId?: string; modelId?: string }>();
+const props = defineProps<{ label: string; providerId?: string; providerLabel?: string; modelId?: string }>();
+const isOfficial = computed(() => props.providerId?.toLowerCase() === "toonflow");
 // ACT: 旧宿主缺少图标模块时保留文字标签，不让装饰图标阻断节点运行。
 const modelIcon = modelIcons?.modelIcon;
 </script>
@@ -30,7 +33,8 @@ const modelIcon = modelIcons?.modelIcon;
     white-space: nowrap;
   }
 
-  .officialTag {
+  .officialTag,
+  .providerTag {
     flex-shrink: 0;
     height: 16px;
     padding: 0 4px;
@@ -39,6 +43,12 @@ const modelIcon = modelIcons?.modelIcon;
     color: var(--el-text-color-secondary);
     font-size: 11px;
     font-weight: 400;
+  }
+
+  .providerTag {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 </style>
