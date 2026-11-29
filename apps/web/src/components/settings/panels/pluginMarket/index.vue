@@ -7,6 +7,7 @@
           <button class="navButton" type="button" :aria-pressed="activeTab === 'installed'" @click="activeTab = 'installed'">已安装</button>
           <button class="navButton" type="button" :aria-pressed="activeTab === 'mcp'" @click="activeTab = 'mcp'">MCP</button>
           <button class="navButton" type="button" :aria-pressed="activeTab === 'ffmpeg'" @click="activeTab = 'ffmpeg'">FFmpeg</button>
+          <button class="navButton" type="button" :aria-pressed="activeTab === 'vocalSeparation'" @click="activeTab = 'vocalSeparation'">人声分离</button>
         </nav>
         <div class="marketLinks">
           <el-button tag="a" href="https://api.toonflow.net/console/plugIn" target="_blank" rel="noopener noreferrer" size="small" text :icon="IconExternalLink">
@@ -73,6 +74,7 @@
     </div>
 
     <ffmpeg v-if="activeTab === 'ffmpeg'" :visible />
+    <vocalSeparation v-else-if="activeTab === 'vocalSeparation'" :visible />
     <mcpServers v-else-if="activeTab === 'mcp'" :visible />
     <template v-else>
       <template v-if="activeTab === 'installed'">
@@ -376,6 +378,7 @@ import uploadPluginDialog from "./uploadPluginDialog.vue";
 import { getPluginExistence } from "./marketUpload";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import ffmpeg from "./ffmpeg.vue";
+import vocalSeparation from "./vocalSeparation.vue";
 import mcpServers from "./mcpServers.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
 import agentConnectDialog from "./agentConnectDialog.vue";
@@ -393,7 +396,7 @@ const pluginTypes = {
   tool: { label: "工具", path: "tools", icon: IconTool, tagType: "warning" },
   agent: { label: "Agent", path: agentMarketEnabled ? "agents" : null, icon: IconSparkles2, tagType: "danger" },
 } as const;
-const tabs = { get discover() { return translate("发现插件"); }, get installed() { return translate("已安装"); }, mcp: "MCP", ffmpeg: "FFmpeg" } as const;
+const tabs = { get discover() { return translate("发现插件"); }, get installed() { return translate("已安装"); }, mcp: "MCP", ffmpeg: "FFmpeg", get vocalSeparation() { return translate("人声分离"); } } as const;
 const activeTab = ref<keyof typeof tabs>("discover");
 const isMarketTab = computed(() => activeTab.value === "discover");
 const marketPage = ref(1);
