@@ -16,7 +16,8 @@ await createToolConfig({
       title: "搜索服务",
       value: "duckduckgo",
       options: [
-        { label: "DuckDuckGo（免 Key）", value: "duckduckgo" },
+        { label: "DuckDuckGo（免 Key，失败时改用 Google 新闻）", value: "duckduckgo" },
+        { label: "Google 新闻 RSS（免 Key，仅新闻）", value: "googleNews" },
         { label: "DeepSeek", value: "deepseek" },
         { label: "Tavily", value: "tavily" },
       ],
