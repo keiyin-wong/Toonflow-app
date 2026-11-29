@@ -1,4 +1,4 @@
-import { Client, SSEClientTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client, SdkHttpError, SSEClientTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { z } from "zod";
 
@@ -45,6 +45,13 @@ export function getMcpError(error: unknown, server: McpServerConfig) {
   return message.replace(/https?:\/\/[^\s"'<>]+/g, value => {
     try { const url = new URL(value); url.search = ""; url.hash = ""; return url.href; } catch { return value; }
   }).slice(0, 2000);
+}
+
+// 远程 Streamable HTTP 服务重启或会话超时后，对旧会话 ID 返回 HTTP 404（MCP 规范要求客户端重新初始化）。
+export function isMcpSessionExpired(error: unknown) {
+  if (error instanceof SdkHttpError && error.status === 404) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\(HTTP 404\)|session (?:not found|expired)/i.test(message);
 }
 
 export async function connectMcpServer(server: McpServerConfig) {

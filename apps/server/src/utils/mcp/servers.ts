@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { DEFAULT_MAX_BYTES, formatSize, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { connectMcpServer, getMcpError, mcpServerSchema } from "@toonflow/mcp/client";
+import { connectMcpServer, getMcpError, isMcpSessionExpired, mcpServerSchema } from "@toonflow/mcp/client";
 import type { McpServerConfig, SavedMcpServer } from "@toonflow/mcp/client";
 import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
@@ -186,6 +186,21 @@ async function getConnection(server: SavedMcpServer) {
   return entry.pending;
 }
 
+// ACT: 缓存的连接在远程服务重启或会话超时后会一直收到 404「session not found」。按 MCP 规范丢弃旧会话、
+// 重新初始化后重试一次；服务端以 404 拒绝时尚未执行该请求，重试不会重复执行工具。
+async function withConnection<T>(server: SavedMcpServer, operation: (connection: Connection) => Promise<T>) {
+  const connection = await getConnection(server);
+  try {
+    return await operation(connection);
+  } catch (error) {
+    if (!isMcpSessionExpired(error)) throw error;
+    const entry = connections.get(server.id);
+    if (entry && await entry.pending.catch(() => undefined) === connection) connections.delete(server.id);
+    await connection.close().catch(() => {});
+    return operation(await getConnection(server));
+  }
+}
+
 function toolName(id: string, name: string) {
   return `mcp_${name.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 32)}_${createHash("sha256").update(`${id}\0${name}`).digest("hex").slice(0, 16)}`;
 }
@@ -213,37 +228,69 @@ function limitResultText(parts: ResultContent[]) {
   return content;
 }
 
+async function callServerTool(server: SavedMcpServer, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const current = conf.get("mcpServers", []).find(item => item.id === server.id);
+  if (!current?.enabled) throw new Error(`MCP ${server.name} 已停用或删除`);
+  if (JSON.stringify(current) !== JSON.stringify(server)) throw new Error(`MCP ${server.name} 配置已修改，请重新发送消息以加载工具`);
+  const result = await withConnection(current, active => active.client.callTool({ name, arguments: args }, { signal, timeout: 30 * 60_000 }));
+  const content = limitResultText(result.content.map(part => {
+    if (part.type === "text") return { type: "text" as const, text: part.text };
+    if (part.type === "image") return { type: "image" as const, data: part.data, mimeType: part.mimeType };
+    return { type: "text" as const, text: JSON.stringify(part) };
+  }));
+  // ACT: Pi 只把抛出的错误记为工具失败；MCP isError 不能作为普通成功结果返回。
+  if (result.isError) throw new Error(content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`);
+  if (!content.length && result.structuredContent !== undefined) content.push(...limitResultText([{ type: "text", text: JSON.stringify(result.structuredContent) }]));
+  return { content, details: { serverId: server.id, toolName: name, structuredContent: result.structuredContent } };
+}
+
+// 服务说明最多带入的字符数，避免外部服务用超长说明挤占系统提示词。
+const instructionLimit = 4000;
+
 export async function createMcpAgentTools(): Promise<ToolDefinition[]> {
   const servers = conf.get("mcpServers", []).filter(server => server.enabled);
   const groups = await Promise.all(servers.map(async server => {
     try {
       validateServer(server);
-      const connection = await getConnection(server);
-      const definitions = await readTools(connection);
+      const { connection, definitions } = await withConnection(server, async connection => ({ connection, definitions: await readTools(connection) }));
       serverStates.set(server.id, { status: "connected", toolCount: definitions.length });
-      return definitions.map((definition): ToolDefinition => ({
+      const instructions = connection.client.getInstructions()?.trim().slice(0, instructionLimit);
+      const guidelines = instructions ? [`MCP ${server.name} 服务说明：\n${instructions}`] : [];
+      const tools = definitions.map((definition, index): ToolDefinition => ({
         name: toolName(server.id, definition.name),
         label: `${server.name} · ${definition.title ?? definition.name}`,
         description: `[MCP: ${server.name}] ${definition.description ?? definition.name}`,
         parameters: definition.inputSchema,
-        async execute(_id, args, signal) {
-          signal?.throwIfAborted();
-          const current = conf.get("mcpServers", []).find(item => item.id === server.id);
-          if (!current?.enabled) throw new Error(`MCP ${server.name} 已停用或删除`);
-          if (JSON.stringify(current) !== JSON.stringify(server)) throw new Error(`MCP ${server.name} 配置已修改，请重新发送消息以加载工具`);
-          const active = await getConnection(current);
-          const result = await active.client.callTool({ name: definition.name, arguments: args as Record<string, unknown> }, { signal, timeout: 30 * 60_000 });
-          const content = limitResultText(result.content.map(part => {
-            if (part.type === "text") return { type: "text" as const, text: part.text };
-            if (part.type === "image") return { type: "image" as const, data: part.data, mimeType: part.mimeType };
-            return { type: "text" as const, text: JSON.stringify(part) };
-          }));
-          // ACT: Pi 只把抛出的错误记为工具失败；MCP isError 不能作为普通成功结果返回。
-          if (result.isError) throw new Error(content.filter(part => part.type === "text").map(part => part.text).join("\n") || `MCP ${server.name} 工具执行失败`);
-          if (!content.length && result.structuredContent !== undefined) content.push(...limitResultText([{ type: "text", text: JSON.stringify(result.structuredContent) }]));
-          return { content, details: { serverId: server.id, toolName: definition.name, structuredContent: result.structuredContent } };
-        },
+        // 说明按文本去重后进入系统提示词，挂在每个服务的第一个工具上即可。
+        promptGuidelines: index === 0 ? guidelines : [],
+        execute: (_id, args, signal) => callServerTool(server, definition.name, args as Record<string, unknown>, signal),
       }));
+      // ACT: 支持 tools/listChanged 的服务（如 OpenChatCut 的渐进式工具）会在本轮中途激活新工具，
+      // 但 Agent 的工具列表在一次运行内固定，下一条消息才会重新读取。这里提供一个按名称转发的通用工具，
+      // 让模型在同一轮里调用刚激活的工具；参数结构由模型从激活结果中读取，Toonflow 不做本地校验，由 MCP 服务端校验。
+      if (connection.client.getServerCapabilities()?.tools?.listChanged) {
+        tools.push({
+          name: toolName(server.id, "__call_activated_tool"),
+          label: `${server.name} · 调用已激活工具`,
+          description: `[MCP: ${server.name}] 按名称调用本服务在本轮对话中新激活（例如通过 ToolSearch 或 load_skill 激活）、但还不在当前工具列表里的工具。参数按激活结果里给出的该工具参数结构填写。当前工具列表里已有的工具请直接调用，不要经由这里。`,
+          parameters: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "要调用的 MCP 工具原始名称，例如 edit_item" },
+              arguments: { type: "object", description: "传给该工具的参数对象", additionalProperties: true },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+          promptGuidelines: [],
+          execute(_id, args, signal) {
+            const { name, arguments: toolArgs = {} } = args as { name: string; arguments?: Record<string, unknown> };
+            return callServerTool(server, name, toolArgs, signal);
+          },
+        } as ToolDefinition);
+      }
+      return tools;
     } catch (error) {
       const loadError = getMcpError(error, server);
       serverStates.set(server.id, { status: "error", loadError });
