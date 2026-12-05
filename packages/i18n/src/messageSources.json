@@ -416,6 +416,7 @@
     "apps/web/src/pages/workspace/panels/document/components/fileTree.vue",
     "apps/web/src/pages/workspace/panels/video/components/snapshotsPanel.vue",
     "apps/web/src/pages/workspace/panels/video/components/templateFields.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue",
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "编辑排队消息": [
@@ -659,7 +660,8 @@
     "apps/server/src/agent/mentionSources.ts"
   ],
   "加载更多": [
-    "apps/web/src/components/agent/mentionMenu.vue"
+    "apps/web/src/components/agent/mentionMenu.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "已选 {0} 项": [
     "apps/web/src/components/agent/mentionMenu.vue",
@@ -4997,7 +4999,8 @@
   ],
   "搜索": [
     "apps/web/src/components/settings/panels/pluginMarket/index.vue",
-    "apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+    "apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "上传插件到市场": [
     "apps/web/src/components/settings/panels/pluginMarket/index.vue",
@@ -5024,7 +5027,8 @@
   ],
   "收藏": [
     "apps/web/src/components/settings/panels/pluginMarket/index.vue",
-    "apps/web/src/pages/workspace/panels/video/components/mediaGrid.vue"
+    "apps/web/src/pages/workspace/panels/video/components/mediaGrid.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "我的": [
     "apps/web/src/components/settings/panels/pluginMarket/index.vue"
@@ -5078,7 +5082,8 @@
     "apps/web/src/components/settings/panels/pluginMarket/index.vue"
   ],
   "取消收藏": [
-    "apps/web/src/components/settings/panels/pluginMarket/index.vue"
+    "apps/web/src/components/settings/panels/pluginMarket/index.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "添加收藏": [
     "apps/web/src/components/settings/panels/pluginMarket/index.vue"
@@ -9144,7 +9149,8 @@
     "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
   ],
   "添加到播放头": [
-    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
+    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "推荐": [
     "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
@@ -9745,7 +9751,31 @@
   "{0} 的关键帧 · 点击跳转": [
     "apps/web/src/pages/workspace/panels/video/components/videoTimeline.vue"
   ],
+  "已下载": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
   "搜索 YouTube 视频": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "下载过的 MP3 存在本机的音频库里，所有项目共用，再用不用重新下载。放进项目时存到「素材 › imports › youtube」。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "试听": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "未知频道": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "从音频库删除": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "放进素材": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "收藏的歌所有项目共用，不用先下载；要用时点 ⇩ 或 +。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "还没有收藏：在搜索结果里点 ☆ 收藏喜欢的歌。": [
     "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "正在搜索…首次使用需要先下载 yt-dlp（约 24 MB），请稍等。": [
@@ -9757,13 +9787,10 @@
   "搜索 YouTube，点封面试听；⇩ 下载 MP3 到素材，+ 下载后添加到播放头。请只下载你有权使用的音频。": [
     "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
-  "试听": [
-    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
-  ],
-  "未知频道": [
-    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
-  ],
   "取消下载": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "已下载过，放进素材": [
     "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "下载 MP3 到素材": [
@@ -9772,7 +9799,25 @@
   "下载 MP3 并添加到播放头": [
     "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
-  "已下载到素材：{0}": [
+  "正在加载更多…": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "加载失败，点击重试": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "没有更多了": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "收藏失败": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "加载失败": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "从音频库删除「{0}」？已放进项目素材的那份不受影响。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "删除失败": [
     "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "{0} 次观看": [
@@ -10025,6 +10070,12 @@
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "正在下载音乐…": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "项目素材里已有这首：{0}": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "已保存到素材：{0}": [
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "{0} 中没有找到字幕": [
@@ -14639,6 +14690,9 @@
   "没有拿到试听地址": [
     "apps/server/src/utils/youtube/index.ts"
   ],
+  "音频库里没有这首，请重新下载": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
   "首次使用，正在下载 yt-dlp": [
     "apps/server/src/utils/youtube/index.ts"
   ],
@@ -14651,10 +14705,10 @@
   "没有生成 MP3 文件": [
     "apps/server/src/utils/youtube/index.ts"
   ],
-  "下载任务不存在或已过期": [
+  "音频库里已有": [
     "apps/server/src/utils/youtube/index.ts"
   ],
-  "MP3 还没准备好": [
+  "下载任务不存在或已过期": [
     "apps/server/src/utils/youtube/index.ts"
   ],
   "桌面日志写入失败：": [

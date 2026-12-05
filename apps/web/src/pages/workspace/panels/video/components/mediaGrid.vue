@@ -1,5 +1,5 @@
 <template>
-  <div class="mediaGrid">
+  <div ref="root" class="mediaGrid">
     <div class="mediaBar">
       <button class="crumb" :class="{ on: showFavorites }" title="收藏的文件与文件夹" @click="showFavorites = !showFavorites">
         <component :is="showFavorites ? IconStarFilled : IconStar" :size="13" /> 收藏<span v-if="favorites.length" class="count">{{ favorites.length }}</span>
@@ -17,7 +17,7 @@
           <span class="thumbPicture"><icon-folder :size="30" stroke="1.4" /><button class="thumbStar" :class="{ on: isFavorite(entry) }" @click.stop="toggleFavorite(entry)"><component :is="isFavorite(entry) ? IconStarFilled : IconStar" :size="13" /></button></span>
           <span class="thumbName">{{ showFavorites ? entry.path : entry.name }}</span>
         </div>
-        <div v-else class="thumb" :class="{ used: used.has(entry.path) }" :title="`${entry.path}\n${translate('点击：在源监视器中观看并标记入出点 · 拖到轨道 · + 添加整个文件')}`" draggable="true"
+        <div v-else class="thumb" :class="{ used: used.has(entry.path), flash: flashed === entry.path }" :data-path="entry.path" :title="`${entry.path}\n${translate('点击：在源监视器中观看并标记入出点 · 拖到轨道 · + 添加整个文件')}`" draggable="true"
           @dragstart="drag($event, entry.path)" @click="emit('open', entry.path)" @contextmenu.prevent="emit('menu', $event, entry.path)">
           <span class="thumbPicture">
             <img v-if="thumbs[entry.path]" :src="thumbs[entry.path]!" alt="" draggable="false" />
@@ -36,7 +36,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, reactive, ref, shallowRef, watch } from "vue";
+import { computed, inject, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { translate } from "@toonflow/i18n/vue";
 import { IconStar, IconStarFilled } from "@tabler/icons-vue";
 import type { Media } from "../media";
@@ -49,7 +49,7 @@ type Entry = { name: string; path: string; type: "file" | "directory" };
 /**
  * 素材网格：浏览工作区文件夹中的视频、图片与音频缩略图（子文件夹在前）。点击在源监视器观看，拖到轨道添加，+ 直接添加整个文件；☆ 收藏文件或文件夹。
  */
-const props = withDefaults(defineProps<{ directory: string; used: Set<string>; kind?: "all" | "audio"; refresh?: number }>(), { kind: "all", refresh: 0 });
+const props = withDefaults(defineProps<{ directory: string; used: Set<string>; kind?: "all" | "audio"; refresh?: number; reveal?: { path: string; key: number } | null }>(), { kind: "all", refresh: 0, reveal: null });
 const emit = defineEmits<{ open: [path: string]; add: [path: string]; menu: [event: MouseEvent, path: string] }>();
 const media = inject<Media>("videoMedia")!;
 const path = ref("");
@@ -78,6 +78,21 @@ async function reload() {
 }
 watch(path, () => { entries.value = null; void reload(); }, { immediate: true });
 watch(() => props.refresh, () => void reload());
+
+// 外部要求定位某个文件（如刚下载到素材的 MP3）：打开它所在的文件夹，滚动到它并闪烁高亮。
+const root = ref<HTMLElement>();
+const flashed = ref("");
+watch(() => props.reveal?.key, async () => {
+  const target = props.reveal?.path;
+  if (!target) return;
+  showFavorites.value = false;
+  path.value = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+  await reload();
+  flashed.value = target;
+  await nextTick();
+  root.value?.querySelector(`[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+  setTimeout(() => { if (flashed.value === target) flashed.value = ""; }, 2400);
+}, { immediate: true });
 
 const favoriteKeyOf = (entry: Entry) => (entry.type === "directory" ? `${entry.path}/` : entry.path);
 const isFavorite = (entry: Entry) => favorites.value.includes(favoriteKeyOf(entry));
@@ -171,6 +186,7 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.fl
     cursor: pointer;
 
     &.used .thumbPicture { box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-success) 60%, transparent); }
+    &.flash .thumbPicture { animation: mediaFlash 0.8s ease-in-out 3; }
 
     .thumbPicture {
       position: relative;
@@ -208,4 +224,5 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.fl
     .thumbName { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
   }
 }
+@keyframes mediaFlash { 50% { box-shadow: 0 0 0 3px var(--el-color-primary); } }
 </style>

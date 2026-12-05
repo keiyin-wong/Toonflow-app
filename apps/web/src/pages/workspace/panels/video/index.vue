@@ -95,7 +95,7 @@
     <template v-else>
       <div class="videoUpper">
         <section v-if="assetsOpen" class="videoCard assetsCard" :style="{ width: `${assetsWidth}px` }">
-          <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
+          <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :reveal="revealAsset" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
             @open="openSource" @add="addToTimeline" @menu="assetMenu" @fromCanvas="canvasPickerVisible = true" @importFiles="importFiles" @addOnlineAudio="addOnlineAudio" @addDownloadedAudio="addDownloadedAudio"
             @addText="(text, style) => addItem({ text, style })" @addShape="kind => addItem({ text: '', style: shapeStyle, shape: newShape(kind, doc.width / doc.height) })"
             @addSticker="emoji => addItem({ text: emoji, style: { ...shapeStyle, size: 12, font: 'Segoe UI Emoji' } })" @addTemplate="addTemplate" @addEffect="addEffect"
@@ -347,6 +347,7 @@ const canvasPickerVisible = ref(false);
 const shortcutsVisible = ref(false);
 const watching = ref<{ path: string; url: string } | null>(null);
 const refresh = ref(0);
+const revealAsset = ref<{ path: string; key: number } | null>(null);
 const resizing = ref(false);
 const recording = shallowRef<{ stop: () => void; since: number } | null>(null);
 const recordingNow = ref(Date.now());
@@ -782,14 +783,20 @@ async function addOnlineAudio(url: string, name: string, track?: VideoTrack, at?
   }
 }
 
-/** YouTube 标签下载好的 MP3：导入工作区素材，`place` 时再添加到播放头。 */
-async function addDownloadedAudio(file: File, place: boolean) {
+/** YouTube 音频库里的一首：放进素材的 imports/youtube（项目里已有就用那份），`place` 时添加到播放头，否则在素材里定位它。 */
+async function addDownloadedAudio(video: { id: string; title: string }, place: boolean) {
   const session = projectSession;
   try {
-    const path = await media.importFile(file);
+    const { path, existed } = await media.importYoutube(video.id, video.title, async () => {
+      const response = await fetch(`/api/youtube/file?id=${encodeURIComponent(video.id)}`, { headers: { "x-toonflow-workspace": "1" } });
+      if (!response.ok) throw new Error(translate("下载失败"));
+      return response.blob();
+    });
     if (!currentSession(session)) return;
     refresh.value++;
     if (place) addToTimeline(path);
+    else revealAsset.value = { path, key: Date.now() };
+    ElMessage.success(existed ? t`项目素材里已有这首：${path}` : t`已保存到素材：${path}`);
   } catch (error) {
     if (currentSession(session)) report(error);
   }

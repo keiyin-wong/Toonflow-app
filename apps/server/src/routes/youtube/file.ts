@@ -3,11 +3,8 @@ import { z } from "zod";
 import { validateFields } from "@/lib/middleware";
 import u from "@/utils";
 
-// 已完成任务的 MP3，网页取回后导入工作区。
-export default Router().get("/", validateFields({ id: z.string().min(1).max(64) }, "query"), (req, res) => {
+// 音频库里一首的 MP3（id 是视频 ID），网页取回后导入工作区，也用来在「已下载」里试听。
+export default Router().get("/", validateFields({ id: z.string().min(1).max(32) }, "query"), (req, res) => {
   u.mcpControl.assertAppRequest(req);
-  const id = String(req.query.id);
-  res.set("Cache-Control", "no-store").type("audio/mpeg").sendFile(u.youtube.jobFile(id), error => {
-    if (!error) u.youtube.releaseJob(id);
-  });
+  res.set("Cache-Control", "no-store").type("audio/mpeg").sendFile(u.youtube.libraryPath(String(req.query.id)));
 });

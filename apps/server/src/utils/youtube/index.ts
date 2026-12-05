@@ -1,9 +1,10 @@
 // YouTube 搜索与下载 MP3：yt-dlp 命令行，首次使用时自动下载到数据目录的 ytdlp 文件夹（系统 PATH 里已有也能用）。
-// 剪辑面板的「YouTube」标签经这里：搜索 → 试听（直链）→ 下载为 MP3 后由网页导入工作区。
+// 剪辑面板的「YouTube」标签经这里：搜索 → 试听（直链）→ 下载为 MP3 存进音频库 → 网页导入工作区。
+// 音频库在数据目录的 youtube 文件夹，各项目共用，按视频 ID 存一份，下载过的不再重复下载。
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -19,9 +20,14 @@ const root = join(dirname(conf.path), "ytdlp");
 const localPath = join(root, executable);
 const githubPrefixes = ["", "https://ghfast.top/", "https://gh-proxy.org/"];
 const workDirectory = join(tmpdir(), "toonflow-youtube");
+const libraryDirectory = join(dirname(conf.path), "youtube");
+const libraryIndex = join(libraryDirectory, "library.json");
+const favoritesIndex = join(libraryDirectory, "favorites.json");
 const videoId = /^[\w-]{11}$/;
 
 export interface YoutubeVideo { id: string; title: string; channel: string; duration: number; views: number | null; thumbnail: string }
+export interface LibraryItem { id: string; title: string; channel: string; duration: number; thumbnail: string; size: number; downloadedAt: number }
+export interface FavoriteItem { id: string; title: string; channel: string; duration: number; thumbnail: string; favoredAt: number }
 
 let installing: Promise<string> | undefined;
 
@@ -119,11 +125,14 @@ function assertId(id: string) {
   if (!videoId.test(id)) throw Object.assign(new Error(t`无效的 YouTube 视频 ID`), { status: 400 });
 }
 
-/** 搜索 YouTube，跳过直播和没有时长的条目。 */
-export async function search(keyword: string, limit = 20): Promise<YoutubeVideo[]> {
-  const json = await run(["--flat-playlist", "-J", `ytsearch${limit}:${keyword}`], { signal: AbortSignal.timeout(90000) });
+/** 搜索 YouTube 的第 `page` 页（从 1 起，每页 `limit` 条），跳过直播和没有时长的条目；`hasMore` 表示后面可能还有。 */
+export async function search(keyword: string, page = 1, limit = 20): Promise<{ videos: YoutubeVideo[]; hasMore: boolean }> {
+  const start = (page - 1) * limit + 1;
+  const end = page * limit;
+  // ACT: ytsearchN 每次都从第一条翻起，后面的页会慢一些；--playlist-items 只取这一页。
+  const json = await run(["--flat-playlist", "-J", "--playlist-items", `${start}:${end}`, `ytsearch${end}:${keyword}`], { signal: AbortSignal.timeout(120000) });
   const { entries = [] } = JSON.parse(json) as { entries?: Record<string, unknown>[] };
-  return entries
+  const videos = entries
     .filter(entry => typeof entry.id === "string" && videoId.test(entry.id) && typeof entry.duration === "number" && entry.duration > 0 && !entry.live_status?.toString().includes("live"))
     .map(entry => ({
       id: entry.id as string,
@@ -133,6 +142,8 @@ export async function search(keyword: string, limit = 20): Promise<YoutubeVideo[
       views: typeof entry.view_count === "number" ? entry.view_count : null,
       thumbnail: `https://i.ytimg.com/vi/${entry.id}/mqdefault.jpg`,
     }));
+  // 按原始条数判断：本页被过滤掉直播后可能不足一页，但后面仍有结果。
+  return { videos, hasMore: entries.length >= limit && page < 25 };
 }
 
 /** 试听用的音频直链（googlevideo，有效期几个小时，浏览器可直接播放）。 */
@@ -144,6 +155,76 @@ export async function previewUrl(id: string) {
   return url;
 }
 
+// ---- 音频库 ----
+
+const libraryFile = (id: string) => join(libraryDirectory, `${id}.mp3`);
+let indexWrite: Promise<unknown> = Promise.resolve();
+
+async function readIndex<T>(file: string): Promise<Record<string, T>> {
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" ? parsed as Record<string, T> : {};
+  } catch {
+    return {};
+  }
+}
+
+// 索引的改写排队进行，避免两个下载同时完成时互相覆盖。
+function updateIndex<T>(file: string, change: (items: Record<string, T>) => void) {
+  const next = indexWrite.then(async () => {
+    const items = await readIndex<T>(file);
+    change(items);
+    await mkdir(libraryDirectory, { recursive: true });
+    await writeFile(`${file}.tmp`, JSON.stringify(items, null, 2));
+    await rename(`${file}.tmp`, file);
+  });
+  indexWrite = next.catch(() => undefined);
+  return next;
+}
+
+const readLibrary = () => readIndex<LibraryItem>(libraryIndex);
+const updateLibrary = (change: (items: Record<string, LibraryItem>) => void) => updateIndex(libraryIndex, change);
+
+/** 音频库里的 MP3，新下载的在前；文件已被删掉的条目不列出。 */
+export async function listLibrary(): Promise<LibraryItem[]> {
+  const items = Object.values(await readLibrary()).filter(item => videoId.test(item.id) && existsSync(libraryFile(item.id)));
+  return items.sort((a, b) => b.downloadedAt - a.downloadedAt);
+}
+
+/** 从音频库删掉一首（已导入项目的那份不受影响）。 */
+export async function removeFromLibrary(id: string) {
+  assertId(id);
+  await rm(libraryFile(id), { force: true });
+  await updateLibrary(items => { delete items[id]; });
+}
+
+/** 音频库里一首的 MP3 路径。 */
+export function libraryPath(id: string) {
+  assertId(id);
+  const file = libraryFile(id);
+  if (!existsSync(file)) throw Object.assign(new Error(t`音频库里没有这首，请重新下载`), { status: 404 });
+  return file;
+}
+
+// ---- 收藏 ----
+
+/** 收藏的歌，新收藏的在前；只记信息，不用先下载。 */
+export async function listFavorites(): Promise<FavoriteItem[]> {
+  const items = Object.values(await readIndex<FavoriteItem>(favoritesIndex)).filter(item => videoId.test(item.id));
+  return items.sort((a, b) => b.favoredAt - a.favoredAt);
+}
+
+/** 收藏或取消收藏一首。 */
+export async function setFavorite(info: Omit<YoutubeVideo, "views" | "thumbnail">, on: boolean) {
+  assertId(info.id);
+  await updateIndex<FavoriteItem>(favoritesIndex, items => {
+    if (!on) delete items[info.id];
+    else items[info.id] ??= { id: info.id, title: info.title || info.id, channel: info.channel, duration: info.duration, thumbnail: `https://i.ytimg.com/vi/${info.id}/mqdefault.jpg`, favoredAt: Date.now() };
+  });
+}
+
+// ---- 下载任务 ----
+
 interface Job {
   id: string;
   video: string;
@@ -151,7 +232,6 @@ interface Job {
   label: string;
   progress: number;
   error?: string;
-  file?: string;
   controller: AbortController;
   finished: number;
 }
@@ -161,13 +241,11 @@ function publicJob(job: Job) {
   return { id: job.id, video: job.video, phase: job.phase, label: job.label, progress: job.progress, error: job.error };
 }
 
-// 结束超过 10 分钟的任务连同临时文件一起清掉。
+// 结束超过 10 分钟的任务清掉。
 function prune() {
   const now = Date.now();
   for (const job of jobs.values()) {
-    if (job.phase === "running" || now - job.finished < 600000) continue;
-    jobs.delete(job.id);
-    if (job.file) void rm(job.file, { force: true });
+    if (job.phase !== "running" && now - job.finished >= 600000) jobs.delete(job.id);
   }
 }
 
@@ -210,17 +288,36 @@ async function runJob(job: Job, ffmpeg: string) {
   });
   const file = join(workDirectory, `${job.id}.mp3`);
   if (!existsSync(file)) throw new Error(t`没有生成 MP3 文件`);
-  job.file = file;
+  await mkdir(libraryDirectory, { recursive: true });
+  // 临时目录和数据目录可能不在同一个盘，rename 失败时改为复制。
+  await rename(file, libraryFile(job.video)).catch(async () => {
+    await copyFile(file, libraryFile(job.video));
+    await rm(file, { force: true });
+  });
 }
 
-/** 开始把一个视频的音频下载成 MP3；需要 FFmpeg（没有时抛 424，网页会提示去插件市场安装）。 */
-export async function startDownload(video: string) {
+/** 开始把一个视频的音频下载成 MP3 存进音频库；库里已有就直接返回完成的任务。需要 FFmpeg（没有时抛 424，网页会提示去插件市场安装）。 */
+export async function startDownload(info: Omit<YoutubeVideo, "views" | "thumbnail">) {
+  const video = info.id;
   assertId(video);
   prune();
+  const base = { id: randomUUID(), video, controller: new AbortController() };
+  if (existsSync(libraryFile(video))) {
+    const job: Job = { ...base, phase: "completed", label: t`音频库里已有`, progress: 1, finished: Date.now() };
+    jobs.set(job.id, job);
+    return publicJob(job);
+  }
+  // 同一首正在下载时共用那个任务。
+  const running = [...jobs.values()].find(job => job.video === video && job.phase === "running");
+  if (running) return publicJob(running);
   const { ffmpeg } = await prepareWorkspaceFfmpeg();
-  const job: Job = { id: randomUUID(), video, phase: "running", label: t`准备`, progress: 0, controller: new AbortController(), finished: 0 };
+  const job: Job = { ...base, phase: "running", label: t`准备`, progress: 0, finished: 0 };
   jobs.set(job.id, job);
-  void runJob(job, ffmpeg).then(() => {
+  void runJob(job, ffmpeg).then(async () => {
+    const size = (await stat(libraryFile(video))).size;
+    await updateLibrary(items => {
+      items[video] = { id: video, title: info.title || video, channel: info.channel, duration: info.duration, thumbnail: `https://i.ytimg.com/vi/${video}/mqdefault.jpg`, size, downloadedAt: Date.now() };
+    });
     job.phase = "completed";
     job.label = t`下载完成`;
     job.progress = 1;
@@ -246,19 +343,4 @@ export function cancelJob(id: string) {
   const job = findJob(id);
   job.controller.abort(new Error(t`已取消`));
   return publicJob(job);
-}
-
-/** 网页取走 MP3 后删掉临时文件和任务。 */
-export function releaseJob(id: string) {
-  const job = jobs.get(id);
-  if (!job || job.phase === "running") return;
-  jobs.delete(id);
-  if (job.file) void rm(job.file, { force: true });
-}
-
-/** 已完成任务的 MP3 路径。 */
-export function jobFile(id: string) {
-  const job = findJob(id);
-  if (job.phase !== "completed" || !job.file || !existsSync(job.file)) throw Object.assign(new Error(t`MP3 还没准备好`), { status: 409 });
-  return job.file;
 }

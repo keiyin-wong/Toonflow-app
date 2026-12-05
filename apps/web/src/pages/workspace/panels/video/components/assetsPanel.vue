@@ -19,7 +19,7 @@
           <input ref="fileInput" type="file" multiple hidden :accept="tab === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*'" @change="importFiles" />
         </div>
         <musicLibrary v-if="tab === 'audio' && capcutMusicEnabled && audioView === 'online'" @add="(url, name) => emit('addOnlineAudio', url, name)" />
-        <mediaGrid v-else :key="tab" :directory="directory" :used="used" :kind="tab === 'audio' ? 'audio' : 'all'" :refresh="refresh" @open="path => emit('open', path)" @add="path => emit('add', path)" @menu="(event, path) => emit('menu', event, path)" />
+        <mediaGrid v-else :key="tab" :directory="directory" :used="used" :kind="tab === 'audio' ? 'audio' : 'all'" :refresh="refresh" :reveal="tab === 'media' ? reveal : null" @open="path => emit('open', path)" @add="path => emit('add', path)" @menu="(event, path) => emit('menu', event, path)" />
       </template>
 
       <div v-else-if="tab === 'text'" class="assetsPane">
@@ -147,7 +147,7 @@
       <!-- 打开过就一直保留：切到别的标签时下载和试听不中断。 -->
       <div v-if="youtubeOpened" v-show="tab === 'youtube'" class="assetsPane youtubePane">
         <div class="panelHead"><span class="panelTitle">YouTube</span></div>
-        <youtubeLibrary @add="(file, place) => emit('addDownloadedAudio', file, place)" />
+        <youtubeLibrary @add="(video, place) => emit('addDownloadedAudio', video, place)" />
       </div>
     </div>
   </div>
@@ -174,13 +174,13 @@ import projectFields from "./projectFields.vue";
 type Tab = "media" | "audio" | "youtube" | "text" | "phone" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
 
 /** OpenCut 的素材面板：左侧标签栏与当前标签内容。素材为工作区文件；其他标签在播放头处添加文字、贴纸、图形、特效，或对选中内容应用调色、混合与转场。 */
-const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; pictureClips: number; magneticClips: number }>();
+const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; reveal?: { path: string; key: number } | null; pictureClips: number; magneticClips: number }>();
 const emit = defineEmits<{
   open: [path: string]; add: [path: string]; menu: [event: MouseEvent, path: string]; fromCanvas: []; importFiles: [files: File[]];
   addText: [text: string, style: VideoTextStyle]; addShape: [kind: VideoShape["kind"]]; addSticker: [emoji: string]; addEffect: [kind: VideoEffectKind];
   look: [name: string]; blend: [blend: VideoBlend]; transition: [kind: VideoTransitionKind | "cut", duration: number, direction?: VideoDirection];
   importSrt: [text: string, name: string, track: string]; exportSrt: [track: VideoTrack];
-  addOnlineAudio: [url: string, name: string]; addDownloadedAudio: [file: File, place: boolean]; addTemplate: [name: string];
+  addOnlineAudio: [url: string, name: string]; addDownloadedAudio: [video: { id: string; title: string }, place: boolean]; addTemplate: [name: string];
 }>();
 const templateList = Object.keys(templateNames);
 const tabs: { id: Tab; label: ReturnType<typeof msg>; icon: unknown }[] = [
@@ -204,6 +204,8 @@ watch(tab, value => localStorage.setItem("toonflow:videoAssetsTab", value));
 watch(youtubeAvailable, available => { if (!available && tab.value === "youtube") tab.value = "media"; }, { immediate: true });
 const youtubeOpened = ref(false);
 watch(tab, value => { if (value === "youtube") youtubeOpened.value = true; }, { immediate: true });
+// 下载到素材后切到素材标签，由素材网格打开所在文件夹并高亮这个文件。
+watch(() => props.reveal?.key, key => { if (key) tab.value = "media"; });
 const musicLibrary = defineAsyncComponent(() => import("./musicLibrary.vue"));
 const youtubeLibrary = defineAsyncComponent(() => import("./youtubeLibrary.vue"));
 const audioView = ref<"online" | "local">(capcutMusicEnabled ? "online" : "local");

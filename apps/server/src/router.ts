@@ -246,10 +246,14 @@ import route243 from "./routes/workspaces/list";
 import route244 from "./routes/workspaces/selectDirectory";
 import route245 from "./routes/youtube/cancel";
 import route246 from "./routes/youtube/download";
-import route247 from "./routes/youtube/file";
-import route248 from "./routes/youtube/job";
-import route249 from "./routes/youtube/preview";
-import route250 from "./routes/youtube/search";
+import route247 from "./routes/youtube/favorite";
+import route248 from "./routes/youtube/favorites";
+import route249 from "./routes/youtube/file";
+import route250 from "./routes/youtube/job";
+import route251 from "./routes/youtube/library";
+import route252 from "./routes/youtube/preview";
+import route253 from "./routes/youtube/remove";
+import route254 from "./routes/youtube/search";
 
 export default (app: Express) => {
   app.use("/api/agent", route1);
@@ -498,8 +502,12 @@ export default (app: Express) => {
   app.use("/api/workspaces/selectDirectory", route244);
   app.use("/api/youtube/cancel", route245);
   app.use("/api/youtube/download", route246);
-  app.use("/api/youtube/file", route247);
-  app.use("/api/youtube/job", route248);
-  app.use("/api/youtube/preview", route249);
-  app.use("/api/youtube/search", route250);
+  app.use("/api/youtube/favorite", route247);
+  app.use("/api/youtube/favorites", route248);
+  app.use("/api/youtube/file", route249);
+  app.use("/api/youtube/job", route250);
+  app.use("/api/youtube/library", route251);
+  app.use("/api/youtube/preview", route252);
+  app.use("/api/youtube/remove", route253);
+  app.use("/api/youtube/search", route254);
 }

@@ -450,6 +450,20 @@ export function createMedia(directory: string) {
   const importFile = (file: File) => writeNew(`${videoFolders.assets}/imports`, file.name, file);
 
   /**
+   * YouTube 音频库里的一首放进素材的 imports/youtube，文件名带视频 ID；项目里已有同一首时直接用那份，不再复制。
+   * `load` 只在需要写入时调用。
+   */
+  async function importYoutube(id: string, title: string, load: () => Promise<Blob>) {
+    const folder = `${videoFolders.assets}/imports/youtube`;
+    await ensureDirectory(folder);
+    const tag = `[${id}].mp3`;
+    const found = (await files.list(folder)).entries.find(entry => entry.type === "file" && entry.name.endsWith(tag));
+    if (found) return { path: `${folder}/${found.name}`, existed: true };
+    const stem = title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().slice(0, 100);
+    return { path: await writeNew(folder, stem ? `${stem} ${tag}` : tag, await load()), existed: false };
+  }
+
+  /**
    * 写入浏览器绘制的文字与蒙版 PNG 以及滤镜图，返回渲染所需的计划。
    * ACT: 临时文件按序号命名并在下次渲染时覆盖，不做删除；文字与蒙版数量即临时文件上限。
    */
@@ -701,5 +715,5 @@ export function createMedia(directory: string) {
     for (const image of stripUrls) URL.revokeObjectURL(image);
   }
 
-  return { files, url, acquire, probe, clipFor, peaksOf, samplesOf, scenesOf, transcriptOf, stemsOf, checkFile, exportJianying, framesOf, colorFramesOf, peekFrames, stripOf, thumbOf, still, convertRecording, importFile, renderFrame, runExport, writeNew, ensureDirectory, dispose };
+  return { files, url, acquire, probe, clipFor, peaksOf, samplesOf, scenesOf, transcriptOf, stemsOf, checkFile, exportJianying, framesOf, colorFramesOf, peekFrames, stripOf, thumbOf, still, convertRecording, importFile, importYoutube, renderFrame, runExport, writeNew, ensureDirectory, dispose };
 }
