@@ -85,7 +85,8 @@ export default function markdownExtensions(context: { files?: MarkdownFiles; res
   });
   return [
     StarterKit.configure({ link: { openOnClick: false } }),
-    Markdown.configure({ markedOptions: { gfm: true } }),
+    // 剧本、分镜每行一项，单个换行也要显示为换行。
+    Markdown.configure({ markedOptions: { gfm: true, breaks: true } }),
     TaskList, TaskItem.configure({ nested: true }), TableKit, workspaceImage,
     Highlight, Superscript, Subscript, TextAlign.configure({ types: ["heading", "paragraph"] }), FindAndReplace,
   ];

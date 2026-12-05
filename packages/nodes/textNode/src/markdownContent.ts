@@ -66,7 +66,7 @@ export function markdownDom(text: string) {
   const renderer = new Renderer();
   const renderCode = renderer.code;
   renderer.code = function(token) { return renderCode.call(this, token).replace("<pre>", `<pre data-markdown-trim="${!token.text.endsWith("\n")}">`); };
-  const dom = DOMPurify.sanitize(marked.parse(protectHtmlCode(text), { async: false, gfm: true, renderer }), {
+  const dom = DOMPurify.sanitize(marked.parse(protectHtmlCode(text), { async: false, gfm: true, breaks: true, renderer }), {
     RETURN_DOM: true, USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "form"],
   }) as HTMLElement;
   for (const element of dom.querySelectorAll<HTMLElement>("[style]")) {
