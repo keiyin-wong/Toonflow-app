@@ -16,7 +16,7 @@ export const shapeLabels: Record<VideoShape["kind"], ReturnType<typeof msg>> = {
 };
 export const effectLabels: Record<VideoEffectKind, ReturnType<typeof msg>> = {
   adjust: msg`调整图层`, shake: msg`镜头抖动`, flash: msg`闪光`, vignette: msg`暗角`, grain: msg`胶片颗粒`, oldFilm: msg`老电影`,
-  glitch: msg`故障`, lightLeak: msg`漏光`, dirBlur: msg`方向模糊`, zoom: msg`缩放`, spin: msg`旋转`,
+  glitch: msg`故障`, lightLeak: msg`漏光`, dirBlur: msg`方向模糊`, edgeBlur: msg`边缘模糊`, zoom: msg`缩放`, spin: msg`旋转`,
 };
 export const effectHints: Partial<Record<VideoEffectKind, ReturnType<typeof msg>>> = {
   adjust: msg`用下方滑块改变其下所有画面的颜色（和模糊）。`,
@@ -28,6 +28,7 @@ export const effectHints: Partial<Record<VideoEffectKind, ReturnType<typeof msg>
   glitch: msg`红蓝通道分离的距离，间歇爆发并横向抖动。`,
   lightLeak: msg`暖色漏光的亮度，随特效时长膨胀消退。`,
   dirBlur: msg`模糊的长度，适合两镜头间的甩镜。`,
+  edgeBlur: msg`画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。`,
 };
 export const transitionLabels: Record<VideoTransitionKind, ReturnType<typeof msg>> = {
   dissolve: msg`交叉叠化`, dipBlack: msg`闪黑`, dipWhite: msg`闪白`, flash: msg`闪光（回忆）`, leak: msg`漏光`, blink: msg`眨眼（醒来）`,

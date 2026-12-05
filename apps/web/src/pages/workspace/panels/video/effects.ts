@@ -2,7 +2,7 @@
 
 import type { VideoClip, VideoDoc } from "./types";
 import {
-  circleFeather, dirBlurMax, flashAlpha, flickerAlpha, fxGrid, glitchAt, glitchSplit, grainMax, leakLevel, oldFilmLook, shakeAt, spinAt, vignetteAlpha, wipeEdge, zoomAt,
+  circleFeather, dirBlurMax, edgeBlurAlpha, edgeBlurMax, flashAlpha, flickerAlpha, fxGrid, glitchAt, glitchSplit, grainMax, leakLevel, oldFilmLook, shakeAt, spinAt, vignetteAlpha, wipeEdge, zoomAt,
   type Place, type Reveal, type WipeDir,
 } from "./videoModel";
 
@@ -25,6 +25,7 @@ export type FxFilter = { id: string; kind: "dirBlur"; sx: number; sy: number } |
 export type FxOverlay =
   | { key: string; kind: "solid"; color: string; alpha: number }
   | { key: string; kind: "vignette"; amount: number }
+  | { key: string; kind: "edgeBlur"; sigma: number }
   | { key: string; kind: "grain"; amount: number; frame: number }
   | { key: string; kind: "leak"; amount: number; color: string; place: Place; time: number };
 
@@ -68,6 +69,7 @@ export function effectLook(doc: VideoDoc, effects: { c: VideoClip; p: Place }[],
     }
     const frame = Math.floor(time * doc.fps);
     if (effect.kind === "flash" && amount > 0) overlays.push({ key: c.id, kind: "solid", color: effect.color ?? "#ffffff", alpha: flashAlpha(effect, p, time) });
+    if (effect.kind === "edgeBlur" && amount > 0) overlays.push({ key: c.id, kind: "edgeBlur", sigma: amount * edgeBlurMax * k });
     if (effect.kind === "vignette" && amount > 0) overlays.push({ key: c.id, kind: "vignette", amount });
     if (effect.kind === "grain" && amount > 0) overlays.push({ key: c.id, kind: "grain", amount, frame });
     if (effect.kind === "oldFilm" && amount > 0) {
@@ -80,6 +82,12 @@ export function effectLook(doc: VideoDoc, effects: { c: VideoClip; p: Place }[],
   // CSS 先应用最右侧的 transform；导出中后一个特效在最外层，因此反转。
   return { filter: filter.join(" "), transform: transform.reverse().join(" "), filters, overlays };
 }
+
+/** 边缘模糊的 CSS 蒙版：椭圆径向渐变逐段逼近 edgeBlurAlpha（与导出的 geq 蒙版同一公式）。 */
+export const edgeBlurMask = `radial-gradient(ellipse farthest-corner at 50% 50%, ${Array.from({ length: 21 }, (_, index) => {
+  const radius = index / 20;
+  return `rgba(0,0,0,${edgeBlurAlpha(0.5 + radius / 2, 0.5 + radius / 2).toFixed(3)}) ${(radius * 100).toFixed(1)}%`;
+}).join(", ")})`;
 
 /** 揭开转场作为 `w` × `h` 舞台像素画框的 CSS 蒙版：渐变停止点之间透明度线性变化，与公式一致。 */
 export function revealMask(reveal: Reveal, w: number, h: number): string {

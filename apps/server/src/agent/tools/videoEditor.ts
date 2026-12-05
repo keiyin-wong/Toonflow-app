@@ -30,7 +30,7 @@ const templateFields = z.strictObject({
 });
 const direction = z.enum(["left", "right", "up", "down"]);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
-const effectKinds = ["adjust", "shake", "flash", "vignette", "grain", "oldFilm", "glitch", "lightLeak", "dirBlur"] as const;
+const effectKinds = ["adjust", "shake", "flash", "vignette", "grain", "oldFilm", "glitch", "lightLeak", "dirBlur", "edgeBlur"] as const;
 const blends = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "plus-lighter"] as const;
 const textMotion = z.enum(["up", "down", "left", "right"]);
 const sceneOptions = {
@@ -120,7 +120,7 @@ const videoOp = z.discriminatedUnion("op", [
     wipeIn: z.number().min(0).max(10).optional().describe("逐字擦入秒数"), wipeOut: z.number().min(0).max(10).optional(),
   }),
   z.strictObject({
-    op: z.literal("addEffect"), kind: z.enum(effectKinds).describe("调整图层特效：shake 抖动、flash 闪光、vignette 暗角、grain 颗粒、oldFilm 老电影、glitch 故障、lightLeak 漏光、dirBlur 方向模糊、adjust 调整"),
+    op: z.literal("addEffect"), kind: z.enum(effectKinds).describe("调整图层特效：shake 抖动、flash 闪光、vignette 暗角、grain 颗粒、oldFilm 老电影、glitch 故障、lightLeak 漏光、dirBlur 方向模糊、edgeBlur 边缘模糊（四周变虚、中心清晰，回忆/梦境柔焦）、adjust 调整"),
     start: seconds, duration: z.number().min(0.1).max(3600).optional(), amount: z.number().min(0).max(1).optional().describe("强度"),
     color: color.optional().describe("闪光、漏光颜色"), track: itemId.optional().describe("省略时自动选空闲的上层视频轨，没有则新建 FX 轨"),
   }),

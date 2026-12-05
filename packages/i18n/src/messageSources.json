@@ -10604,6 +10604,9 @@
   "眨眼（醒来）": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
+  "边缘模糊": [
+    "apps/web/src/pages/workspace/panels/video/labels.ts"
+  ],
   "甩镜": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
@@ -10629,6 +10632,9 @@
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "光溶": [
+    "apps/web/src/pages/workspace/panels/video/labels.ts"
+  ],
+  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "冲击抖动": [

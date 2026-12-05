@@ -198,7 +198,7 @@ const direction = ref<VideoDirection>("left");
 const captionTrackId = ref("");
 const textTracks = computed(() => props.history.content.value.tracks.filter(track => track.kind === "text"));
 const captionTrack = computed(() => textTracks.value.find(track => track.id === captionTrackId.value) ?? textTracks.value[0]);
-const effectIcons: Partial<Record<VideoEffectKind, string>> = { shake: "📳", flash: "⚡", glitch: "📺", vignette: "🔅", oldFilm: "🎞️", grain: "🌫️", lightLeak: "🌅", dirBlur: "💨", adjust: "🎚️" };
+const effectIcons: Partial<Record<VideoEffectKind, string>> = { shake: "📳", flash: "⚡", glitch: "📺", vignette: "🔅", oldFilm: "🎞️", grain: "🌫️", lightLeak: "🌅", dirBlur: "💨", edgeBlur: "🌀", adjust: "🎚️" };
 const transitionGroups: { title: ReturnType<typeof msg>; kinds: VideoTransitionKind[] }[] = [
   { title: msg`回忆`, kinds: ["flash", "leak", "blink", "burn", "rackFocus"] },
   { title: msg`经典`, kinds: ["dissolve", "dipBlack", "dipWhite", "dipColor", "lumaBlend"] },

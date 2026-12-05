@@ -712,14 +712,14 @@ export const canJoin = (doc: VideoDoc, ids: string[]) => joinItems(doc, ids) !==
 // 特效片段在持续期间改变其下绘制的所有内容。以下数值即每种特效的完整定义：预览直接计算这些函数，导出把相同公式写成 FFmpeg 表达式。
 // 修改一处必须同步另一处。
 
-export const effectKinds: VideoEffectKind[] = ["shake", "flash", "glitch", "vignette", "oldFilm", "grain", "lightLeak", "dirBlur", "adjust"];
+export const effectKinds: VideoEffectKind[] = ["shake", "flash", "glitch", "vignette", "oldFilm", "grain", "lightLeak", "dirBlur", "edgeBlur", "adjust"];
 export const effectNames: Record<VideoEffectKind, string> = {
   adjust: "调整图层", shake: "镜头抖动", flash: "闪光", vignette: "暗角", grain: "胶片颗粒",
-  oldFilm: "老电影", glitch: "故障", lightLeak: "漏光", dirBlur: "方向模糊", zoom: "缩放", spin: "旋转",
+  oldFilm: "老电影", glitch: "故障", lightLeak: "漏光", dirBlur: "方向模糊", edgeBlur: "边缘模糊", zoom: "缩放", spin: "旋转",
 };
 /** 新特效的时长。 */
-export const effectSeconds: Record<VideoEffectKind, number> = { adjust: 3, shake: 0.8, flash: 0.5, vignette: 3, grain: 3, oldFilm: 3, glitch: 1.5, lightLeak: 2, dirBlur: 0.4, zoom: 0.5, spin: 0.6 };
-const effectAmount: Record<VideoEffectKind, number> = { adjust: 1, shake: 0.5, flash: 0.9, vignette: 0.6, grain: 0.4, oldFilm: 0.7, glitch: 0.6, lightLeak: 0.7, dirBlur: 0.5, zoom: 1, spin: 1 };
+export const effectSeconds: Record<VideoEffectKind, number> = { adjust: 3, shake: 0.8, flash: 0.5, vignette: 3, grain: 3, oldFilm: 3, glitch: 1.5, lightLeak: 2, dirBlur: 0.4, edgeBlur: 3, zoom: 0.5, spin: 0.6 };
+const effectAmount: Record<VideoEffectKind, number> = { adjust: 1, shake: 0.5, flash: 0.9, vignette: 0.6, grain: 0.4, oldFilm: 0.7, glitch: 0.6, lightLeak: 0.7, dirBlur: 0.5, edgeBlur: 0.6, zoom: 1, spin: 1 };
 const effectColor: Partial<Record<VideoEffectKind, string>> = { flash: "#ffffff", lightLeak: "#ff9a3c" };
 
 export const isEffect = (clip: Pick<VideoClip, "kind">) => clip.kind === "effect";
@@ -798,6 +798,17 @@ export function vignetteAlpha(amount: number, u: number, v: number): number {
   const radius = Math.hypot(u - 0.5, v - 0.5) / Math.hypot(0.5, 0.5);
   const k = clamp((radius - vignetteInner) / (1 - vignetteInner), 0, 1);
   return amount * vignetteMax * k * k;
+}
+
+// 边缘模糊（柔焦、回忆）：画面的高斯模糊副本按到中心的距离渐显，中心保持清晰；强度为 1 时标准差 edgeBlurMax 像素。
+export const edgeBlurMax = 24;
+/** 从中心到角落的多少比例开始变虚。 */
+export const edgeBlurInner = 0.3;
+/** 模糊副本在 (u, v) 处的不透明度：与暗角相同的椭圆距离，平滑过渡。 */
+export function edgeBlurAlpha(u: number, v: number): number {
+  const radius = Math.hypot(u - 0.5, v - 0.5) / Math.hypot(0.5, 0.5);
+  const k = clamp((radius - edgeBlurInner) / (1 - edgeBlurInner), 0, 1);
+  return k * k * (3 - 2 * k);
 }
 
 // 颗粒：±grainMax 级（共 255 级）的均匀噪点，网格为画面一半，以 overlay 混合。

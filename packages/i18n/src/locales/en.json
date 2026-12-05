@@ -4077,5 +4077,7 @@
   "已用这台电脑上登录的 Claude / Gemini 订阅配好模型，不需要 API Key，可以直接开始使用。": "Models are set up with the Claude / Gemini subscriptions signed in on this computer. No API key needed; you can start right away.",
   "直接开始使用": "Start now",
   "已登录，Gemini CLI 还没完成初始化": "Signed in, but Gemini CLI setup is not finished",
-  "在 PowerShell 运行 gemini，按提示完成首次设置并发一句话试试；公司或 Workspace 账号还要设置 GOOGLE_CLOUD_PROJECT。": "Run gemini in PowerShell, finish the first-time setup and send it a message to try; company or Workspace accounts also need GOOGLE_CLOUD_PROJECT set."
+  "在 PowerShell 运行 gemini，按提示完成首次设置并发一句话试试；公司或 Workspace 账号还要设置 GOOGLE_CLOUD_PROJECT。": "Run gemini in PowerShell, finish the first-time setup and send it a message to try; company or Workspace accounts also need GOOGLE_CLOUD_PROJECT set.",
+  "边缘模糊": "Edge blur",
+  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": "How soft the edges of the frame get while the centre stays sharp. Good for a dreamy, soft-focus flashback look."
 }

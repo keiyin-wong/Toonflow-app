@@ -80,7 +80,7 @@ export interface VideoClip {
 }
 
 /** 特效片段（调整图层）：放在非磁性视频轨上，持续期间改变其下所有轨道的画面。 */
-export type VideoEffectKind = "adjust" | "shake" | "flash" | "vignette" | "grain" | "oldFilm" | "glitch" | "lightLeak" | "dirBlur" | "zoom" | "spin";
+export type VideoEffectKind = "adjust" | "shake" | "flash" | "vignette" | "grain" | "oldFilm" | "glitch" | "lightLeak" | "dirBlur" | "edgeBlur" | "zoom" | "spin";
 export interface VideoEffect {
   kind: VideoEffectKind;
   amount: number;

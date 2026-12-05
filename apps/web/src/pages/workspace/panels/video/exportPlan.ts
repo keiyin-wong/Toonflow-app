@@ -4,7 +4,7 @@
 
 import type { VideoBlend, VideoClip, VideoDoc, VideoExportOptions, VideoKeyframe, VideoText, VideoTextMotion, VideoTransitionKind } from "./types";
 import {
-  boxSize, clipLength, dirBlurMax, docLength, flashRise, fxGrid, glitchJolt, glitchJoltHz, glitchOn, glitchSplit, glitchWaves, grainMax, isKeyed, leakBlobs,
+  boxSize, clipLength, dirBlurMax, docLength, edgeBlurInner, edgeBlurMax, flashRise, fxGrid, glitchJolt, glitchJoltHz, glitchOn, glitchSplit, glitchWaves, grainMax, isKeyed, leakBlobs,
   maxScale, motionDistance, motionSeconds, needsMask, oldFilmLook, placeAll, shakeMax, shakeWaves, textTracksBackToFront, vignetteInner, vignetteMax, videoTracksBackToFront, type Place,
   borderPx, circleFeather, dipColorOf, directionVector, spinMax, textWipeBlur, textWipeSoft, transitionEffects, transitionStyle, wipeFeather, wipeLooks, zoomMax,
 } from "./videoModel";
@@ -493,6 +493,20 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     if (effect.kind === "flash" && amount > 0) {
       const rise = flashRise * D;
       over(`${solid(`${effect.color ?? "#ffffff"}@${n(amount)}`, W, H, "yuva420p")},fade=t=in:st=${n(place.start)}:d=${n(rise)}:alpha=1,fade=t=out:st=${n(place.start + rise)}:d=${n(D - rise)}:alpha=1`);
+    }
+    if (effect.kind === "edgeBlur" && amount > 0) {
+      // edgeBlurAlpha：模糊副本配上径向蒙版作为透明度，叠回原画面。
+      const id = `E${layer}`;
+      const k = `clip((hypot((X+0.5)/W-0.5,(Y+0.5)/H-0.5)/hypot(0.5,0.5)-${n(edgeBlurInner)})/${n(1 - edgeBlurInner)},0,1)`;
+      graph.push(
+        `[${comp}]split[${id}a][${id}b]`,
+        `[${id}b]gblur=sigma=${n(amount * edgeBlurMax)},format=yuva420p[${id}s]`,
+        `${solid("black", grid.w, grid.h, "gray")},geq=lum='255*${k}*${k}*(3-2*${k})',scale=${W}:${H}:flags=bilinear[${id}m]`,
+        `[${id}s][${id}m]alphamerge[${id}e]`,
+      );
+      const next = `L${layer++}`;
+      graph.push(`[${id}a][${id}e]overlay=enable='${on}':eof_action=pass[${next}]`);
+      comp = next;
     }
     if (effect.kind === "vignette" && amount > 0) vignette(amount);
     if (effect.kind === "grain" && amount > 0) grain(amount);

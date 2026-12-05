@@ -4077,5 +4077,7 @@
   "已用这台电脑上登录的 Claude / Gemini 订阅配好模型，不需要 API Key，可以直接开始使用。": "已用這台電腦上登入的 Claude / Gemini 訂閱配好模型，不需要 API Key，可以直接開始使用。",
   "直接开始使用": "直接開始使用",
   "已登录，Gemini CLI 还没完成初始化": "已登入，Gemini CLI 還沒完成初始化",
-  "在 PowerShell 运行 gemini，按提示完成首次设置并发一句话试试；公司或 Workspace 账号还要设置 GOOGLE_CLOUD_PROJECT。": "在 PowerShell 執行 gemini，依提示完成首次設定並傳一句話試試；公司或 Workspace 帳號還要設定 GOOGLE_CLOUD_PROJECT。"
+  "在 PowerShell 运行 gemini，按提示完成首次设置并发一句话试试；公司或 Workspace 账号还要设置 GOOGLE_CLOUD_PROJECT。": "在 PowerShell 執行 gemini，依提示完成首次設定並傳一句話試試；公司或 Workspace 帳號還要設定 GOOGLE_CLOUD_PROJECT。",
+  "边缘模糊": "邊緣模糊",
+  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": "畫面四周變虛的程度，中心保持清晰；適合回憶、夢境的柔焦感。"
 }
