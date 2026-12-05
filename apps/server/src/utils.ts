@@ -13,6 +13,7 @@ import * as mediaPreview from "@/utils/media/preview";
 import * as ffmpeg from "@/utils/ffmpeg";
 import * as vocalSeparation from "@/utils/vocalSeparation";
 import * as whisper from "@/utils/whisper";
+import * as youtube from "@/utils/youtube";
 import * as pluginInstall from "@/utils/plugins/install";
 import * as pluginDevelopment from "@/utils/plugins/development";
 import conf, { cleanNodeMenuSettings, removeLegacySettings } from "@/utils/conf";
@@ -58,6 +59,7 @@ export default {
   ffmpeg,
   vocalSeparation,
   whisper,
+  youtube,
   pluginInstall,
   pluginDevelopment,
   conf,

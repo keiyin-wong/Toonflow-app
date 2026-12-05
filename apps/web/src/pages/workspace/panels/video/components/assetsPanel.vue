@@ -1,7 +1,7 @@
 <template>
   <div class="assetsPanel">
     <nav class="assetsRail">
-      <button v-for="item in tabs" :key="item.id" :class="{ active: tab === item.id }" :title="translate(item.label)" @click="tab = item.id">
+      <button v-for="item in visibleTabs" :key="item.id" :class="{ active: tab === item.id }" :title="translate(item.label)" @click="tab = item.id">
         <component :is="item.icon" :size="17" />
       </button>
     </nav>
@@ -143,6 +143,12 @@
       </div>
 
       <projectFields v-else-if="tab === 'settings'" :history="history" />
+
+      <!-- 打开过就一直保留：切到别的标签时下载和试听不中断。 -->
+      <div v-if="youtubeOpened" v-show="tab === 'youtube'" class="assetsPane youtubePane">
+        <div class="panelHead"><span class="panelTitle">YouTube</span></div>
+        <youtubeLibrary @add="(file, place) => emit('addDownloadedAudio', file, place)" />
+      </div>
     </div>
   </div>
 </template>
@@ -152,7 +158,9 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue
 import { ElMessage } from "element-plus";
 import { msg, t, translate } from "@toonflow/i18n/vue";
 import { capcutMusicEnabled } from "@toonflow/server/capcutMusic";
-import { IconAdjustmentsHorizontal, IconChevronsRight, IconFolder, IconMusic, IconShape, IconSparkles, IconSticker, IconSubtitles, IconTypography, IconDeviceMobile } from "@tabler/icons-vue";
+import { multiTenantEnabled } from "@/stores/settings";
+import { publicWeb } from "@/stores/multiTenant";
+import { IconAdjustmentsHorizontal, IconBrandYoutube, IconChevronsRight, IconFolder, IconMusic, IconShape, IconSparkles, IconSticker, IconSubtitles, IconTypography, IconDeviceMobile } from "@tabler/icons-vue";
 import { templateIcons, templateNames } from "../phoneUi";
 import type { VideoBlend, VideoDirection, VideoDoc, VideoEffectKind, VideoShape, VideoTextStyle, VideoTrack, VideoTransitionKind } from "../types";
 import type { History } from "../useHistory";
@@ -163,7 +171,7 @@ import { blends, effectKinds, shapeKinds, stickers, transitionDirected, transiti
 import mediaGrid from "./mediaGrid.vue";
 import projectFields from "./projectFields.vue";
 
-type Tab = "media" | "audio" | "text" | "phone" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
+type Tab = "media" | "audio" | "youtube" | "text" | "phone" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
 
 /** OpenCut 的素材面板：左侧标签栏与当前标签内容。素材为工作区文件；其他标签在播放头处添加文字、贴纸、图形、特效，或对选中内容应用调色、混合与转场。 */
 const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; pictureClips: number; magneticClips: number }>();
@@ -172,12 +180,13 @@ const emit = defineEmits<{
   addText: [text: string, style: VideoTextStyle]; addShape: [kind: VideoShape["kind"]]; addSticker: [emoji: string]; addEffect: [kind: VideoEffectKind];
   look: [name: string]; blend: [blend: VideoBlend]; transition: [kind: VideoTransitionKind | "cut", duration: number, direction?: VideoDirection];
   importSrt: [text: string, name: string, track: string]; exportSrt: [track: VideoTrack];
-  addOnlineAudio: [url: string, name: string]; addTemplate: [name: string];
+  addOnlineAudio: [url: string, name: string]; addDownloadedAudio: [file: File, place: boolean]; addTemplate: [name: string];
 }>();
 const templateList = Object.keys(templateNames);
 const tabs: { id: Tab; label: ReturnType<typeof msg>; icon: unknown }[] = [
   { id: "media", label: msg`素材`, icon: IconFolder },
   { id: "audio", label: msg`音乐与音效`, icon: IconMusic },
+  { id: "youtube", label: msg`YouTube 音频`, icon: IconBrandYoutube },
   { id: "text", label: msg`文字`, icon: IconTypography },
   { id: "phone", label: msg`手机界面`, icon: IconDeviceMobile },
   { id: "stickers", label: msg`贴纸`, icon: IconSticker },
@@ -187,9 +196,16 @@ const tabs: { id: Tab; label: ReturnType<typeof msg>; icon: unknown }[] = [
   { id: "captions", label: msg`字幕`, icon: IconSubtitles },
   { id: "settings", label: msg`工程设置`, icon: IconAdjustmentsHorizontal },
 ];
+// YouTube 下载在 server 上运行 yt-dlp，多租户和公开网页不提供。
+const youtubeAvailable = computed(() => !multiTenantEnabled.value && !publicWeb.value);
+const visibleTabs = computed(() => tabs.filter(item => item.id !== "youtube" || youtubeAvailable.value));
 const tab = ref<Tab>((localStorage.getItem("toonflow:videoAssetsTab") as Tab) || "media");
 watch(tab, value => localStorage.setItem("toonflow:videoAssetsTab", value));
+watch(youtubeAvailable, available => { if (!available && tab.value === "youtube") tab.value = "media"; }, { immediate: true });
+const youtubeOpened = ref(false);
+watch(tab, value => { if (value === "youtube") youtubeOpened.value = true; }, { immediate: true });
 const musicLibrary = defineAsyncComponent(() => import("./musicLibrary.vue"));
+const youtubeLibrary = defineAsyncComponent(() => import("./youtubeLibrary.vue"));
 const audioView = ref<"online" | "local">(capcutMusicEnabled ? "online" : "local");
 const fileInput = ref<HTMLInputElement>();
 const srtInput = ref<HTMLInputElement>();
@@ -276,6 +292,7 @@ async function importSrt(event: Event) {
 
   .assetsContent { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
   .assetsPane { flex: 1; min-height: 0; padding-bottom: 12px; overflow: auto; }
+  .youtubePane { display: flex; flex-direction: column; padding-bottom: 0; overflow: hidden; }
 
   .panelHead {
     display: flex;

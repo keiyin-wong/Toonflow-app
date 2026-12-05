@@ -96,7 +96,7 @@
       <div class="videoUpper">
         <section v-if="assetsOpen" class="videoCard assetsCard" :style="{ width: `${assetsWidth}px` }">
           <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
-            @open="openSource" @add="addToTimeline" @menu="assetMenu" @fromCanvas="canvasPickerVisible = true" @importFiles="importFiles" @addOnlineAudio="addOnlineAudio"
+            @open="openSource" @add="addToTimeline" @menu="assetMenu" @fromCanvas="canvasPickerVisible = true" @importFiles="importFiles" @addOnlineAudio="addOnlineAudio" @addDownloadedAudio="addDownloadedAudio"
             @addText="(text, style) => addItem({ text, style })" @addShape="kind => addItem({ text: '', style: shapeStyle, shape: newShape(kind, doc.width / doc.height) })"
             @addSticker="emoji => addItem({ text: emoji, style: { ...shapeStyle, size: 12, font: 'Segoe UI Emoji' } })" @addTemplate="addTemplate" @addEffect="addEffect"
             @look="name => history.set(patchClips(history.content.value, selectedPictures.map(clip => clip.id), lookPatch(name)))"
@@ -777,6 +777,19 @@ async function addOnlineAudio(url: string, name: string, track?: VideoTrack, at?
       busy.value = "";
       report(error);
     }
+  }
+}
+
+/** YouTube 标签下载好的 MP3：导入工作区素材，`place` 时再添加到播放头。 */
+async function addDownloadedAudio(file: File, place: boolean) {
+  const session = projectSession;
+  try {
+    const path = await media.importFile(file);
+    if (!currentSession(session)) return;
+    refresh.value++;
+    if (place) addToTimeline(path);
+  } catch (error) {
+    if (currentSession(session)) report(error);
   }
 }
 

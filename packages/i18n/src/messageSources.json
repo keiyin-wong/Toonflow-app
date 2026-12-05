@@ -896,7 +896,8 @@
     "apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue",
     "apps/web/src/components/settings/panels/pluginMarket/vocalSeparation.vue",
     "apps/server/src/utils/mcp/tools.ts",
-    "apps/server/src/utils/whisper/index.ts"
+    "apps/server/src/utils/whisper/index.ts",
+    "apps/server/src/utils/youtube/index.ts"
   ],
   "等待补充": [
     "apps/web/src/components/agent/menu.vue",
@@ -4948,12 +4949,15 @@
     "apps/web/src/components/settings/panels/pluginMarket/vocalSeparation.vue"
   ],
   "下载完成": [
-    "apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue"
+    "apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue",
+    "apps/server/src/utils/youtube/index.ts"
   ],
   "下载失败": [
     "apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue",
     "apps/web/src/pages/workspace/panels/video/index.vue",
-    "apps/server/src/routes/music/download.ts"
+    "apps/server/src/routes/music/download.ts",
+    "apps/server/src/utils/youtube/index.ts"
   ],
   "常用线路": [
     "apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue"
@@ -8617,6 +8621,9 @@
   "导入会替换该轨的全部文字（Ctrl+Z 可恢复）。也可把素材中的 .srt 文件拖到文字轨。": [
     "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue"
   ],
+  "YouTube 音频": [
+    "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue"
+  ],
   "工程设置": [
     "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue",
     "apps/web/src/pages/workspace/panels/video/components/projectFields.vue"
@@ -9164,10 +9171,12 @@
     "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
   ],
   "搜索失败": [
-    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
+    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "试听失败": [
-    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue"
+    "apps/web/src/pages/workspace/panels/video/components/musicLibrary.vue",
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "画面": [
     "apps/web/src/pages/workspace/panels/video/components/projectFields.vue"
@@ -9729,6 +9738,39 @@
   ],
   "{0} 的关键帧 · 点击跳转": [
     "apps/web/src/pages/workspace/panels/video/components/videoTimeline.vue"
+  ],
+  "搜索 YouTube 视频": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "正在搜索…首次使用需要先下载 yt-dlp（约 24 MB），请稍等。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "没有找到视频，换个关键词试试。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "搜索 YouTube，点封面试听；⇩ 下载 MP3 到素材，+ 下载后添加到播放头。请只下载你有权使用的音频。": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "试听": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "未知频道": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "取消下载": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "下载 MP3 到素材": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "下载 MP3 并添加到播放头": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "已下载到素材：{0}": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
+  ],
+  "{0} 次观看": [
+    "apps/web/src/pages/workspace/panels/video/components/youtubeLibrary.vue"
   ],
   "剪辑工作区": [
     "apps/web/src/pages/workspace/panels/video/index.vue"
@@ -10562,6 +10604,9 @@
   "方向模糊": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
+  "边缘模糊": [
+    "apps/web/src/pages/workspace/panels/video/labels.ts"
+  ],
   "用下方滑块改变其下所有画面的颜色（和模糊）。": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
@@ -10589,6 +10634,9 @@
   "模糊的长度，适合两镜头间的甩镜。": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
+  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": [
+    "apps/web/src/pages/workspace/panels/video/labels.ts"
+  ],
   "交叉叠化": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
@@ -10602,9 +10650,6 @@
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "眨眼（醒来）": [
-    "apps/web/src/pages/workspace/panels/video/labels.ts"
-  ],
-  "边缘模糊": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "甩镜": [
@@ -10632,9 +10677,6 @@
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "光溶": [
-    "apps/web/src/pages/workspace/panels/video/labels.ts"
-  ],
-  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": [
     "apps/web/src/pages/workspace/panels/video/labels.ts"
   ],
   "冲击抖动": [
@@ -12058,6 +12100,11 @@
   ],
   "无法打开本机文件夹选择器，请重试": [
     "apps/server/src/routes/workspaces/selectDirectory.ts"
+  ],
+  "多租户模式下不能使用 YouTube 下载": [
+    "apps/server/src/routes/youtube/download.ts",
+    "apps/server/src/routes/youtube/preview.ts",
+    "apps/server/src/routes/youtube/search.ts"
   ],
   "模型用量事件超过读取限制": [
     "apps/server/src/utils/ai/billingUsage.ts"
@@ -14412,7 +14459,8 @@
   ],
   "准备": [
     "apps/server/src/utils/vocalSeparation/separate.ts",
-    "apps/server/src/utils/whisper/index.ts"
+    "apps/server/src/utils/whisper/index.ts",
+    "apps/server/src/utils/youtube/index.ts"
   ],
   "分离任务不存在或已过期": [
     "apps/server/src/utils/vocalSeparation/separate.ts"
@@ -14557,6 +14605,42 @@
   ],
   "工作目录不是文件夹，请重新选择": [
     "apps/server/src/utils/workspace/index.ts"
+  ],
+  "这个系统不能自动安装 yt-dlp，请自己安装后放进 PATH": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "下载 yt-dlp 失败：HTTP {0}": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "下载到的 yt-dlp 文件无效": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "yt-dlp 失败（退出码 {0}）：{1}": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "无效的 YouTube 视频 ID": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "没有拿到试听地址": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "首次使用，正在下载 yt-dlp": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "正在下载音频": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "正在转换为 MP3": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "没有生成 MP3 文件": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "下载任务不存在或已过期": [
+    "apps/server/src/utils/youtube/index.ts"
+  ],
+  "MP3 还没准备好": [
+    "apps/server/src/utils/youtube/index.ts"
   ],
   "桌面日志写入失败：": [
     "apps/desktop/src/bootstrap.ts"

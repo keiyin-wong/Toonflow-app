@@ -244,6 +244,12 @@ import route241 from "./routes/workspaces/files/reveal";
 import route242 from "./routes/workspaces/files/write";
 import route243 from "./routes/workspaces/list";
 import route244 from "./routes/workspaces/selectDirectory";
+import route245 from "./routes/youtube/cancel";
+import route246 from "./routes/youtube/download";
+import route247 from "./routes/youtube/file";
+import route248 from "./routes/youtube/job";
+import route249 from "./routes/youtube/preview";
+import route250 from "./routes/youtube/search";
 
 export default (app: Express) => {
   app.use("/api/agent", route1);
@@ -490,4 +496,10 @@ export default (app: Express) => {
   app.use("/api/workspaces/files/write", route242);
   app.use("/api/workspaces/list", route243);
   app.use("/api/workspaces/selectDirectory", route244);
+  app.use("/api/youtube/cancel", route245);
+  app.use("/api/youtube/download", route246);
+  app.use("/api/youtube/file", route247);
+  app.use("/api/youtube/job", route248);
+  app.use("/api/youtube/preview", route249);
+  app.use("/api/youtube/search", route250);
 }
