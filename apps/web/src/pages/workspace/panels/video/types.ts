@@ -19,7 +19,8 @@ export interface VideoTrack {
 /** 其他比例的片段如何填满画面：留黑边、裁切铺满，或叠在模糊背景上。 */
 export type VideoFit = "fit" | "fill" | "blur";
 export type VideoTransitionKind =
-  | "dissolve" | "dipBlack" | "dipWhite" | "flash" | "leak" | "whip" | "blink" | "wipe" | "push" | "slide" | "zoom" | "circle" | "glitch" | "spin";
+  | "dissolve" | "dipBlack" | "dipWhite" | "flash" | "leak" | "whip" | "blink" | "wipe" | "push" | "slide" | "zoom" | "circle" | "glitch" | "spin"
+  | "lumaBlend" | "softWipe" | "lineWipe" | "pageCurl" | "rackFocus" | "burn" | "impact" | "windup" | "radialBlur" | "dipColor";
 export type VideoDirection = "left" | "right" | "up" | "down";
 
 /** 片段画框内的比例（0–1）。 */
@@ -61,7 +62,8 @@ export interface VideoClip {
   saturation?: number;
   fadeIn?: number;
   fadeOut?: number;
-  transition?: { kind: VideoTransitionKind; duration: number; direction?: VideoDirection };
+  /** `color` 仅闪色转场使用。 */
+  transition?: { kind: VideoTransitionKind; duration: number; direction?: VideoDirection; color?: string };
   hue?: number;
   sepia?: number;
   grayscale?: number;
@@ -71,6 +73,10 @@ export interface VideoClip {
   blend?: VideoBlend;
   border?: { width: number; color: string };
   effect?: VideoEffect;
+  /** 3D LUT 调色：`src` 为工作区 .cube 文件或 `builtin:<名称>`，`amount` 为强度 0–1（默认 1）。先于其他调色应用。 */
+  lut?: { src: string; amount?: number };
+  /** 音画联动组：`link` 相同的片段一起移动、修剪、切开和删除（见 links.ts）。 */
+  link?: string;
 }
 
 /** 特效片段（调整图层）：放在非磁性视频轨上，持续期间改变其下所有轨道的画面。 */
@@ -146,7 +152,34 @@ export interface VideoText {
   wipeOut?: number;
   shape?: VideoShape;
   hidden?: boolean;
+  karaoke?: VideoKaraoke;
+  /** 手机界面模板（帖子、聊天、通知、热搜、来电、手机外框）：铺满画面绘制，随时间播放动画；此时忽略 `text` 与样式。 */
+  template?: VideoTemplate;
 }
+
+export interface TemplatePost { user: string; avatar?: string; image?: string; caption: string; likes: string }
+export interface TemplateMessage { from: "me" | "them"; text: string; image?: string; at?: number }
+export interface TemplateTrend { text: string; tag?: "爆" | "沸" | "热" | "新" | ""; heat?: string }
+/**
+ * 手机界面模板。图片为工作区相对路径。时间均为相对文字项起点的秒数。
+ * post：IG / 小红书帖子，carousel 帖内多图左右滑、swipe 整屏帖子左右滑、scroll 信息流上下刷；`like` 时每条帖子双击点赞。
+ * chat：微信 / IG 私信，消息按 `at`（省略时均匀分布）逐条弹出，对方消息前显示“正在输入”。
+ * notify：顶部滑下的消息横幅。trending：微博热搜榜，`highlight` 行高亮。call：来电界面。frame：手机外框，屏幕区域透明。
+ */
+export type VideoTemplate =
+  | { kind: "post"; platform: "ig" | "xhs"; motion: "carousel" | "swipe" | "scroll"; posts: TemplatePost[]; like?: boolean; dark?: boolean }
+  | { kind: "chat"; app: "wechat" | "ig"; title: string; avatar?: string; myAvatar?: string; time?: string; messages: TemplateMessage[]; dark?: boolean }
+  | { kind: "notify"; app: string; title: string; body: string; icon?: string }
+  | { kind: "trending"; title?: string; items: TemplateTrend[]; highlight?: number; dark?: boolean }
+  | { kind: "call"; name: string; subtitle: string; avatar?: string; video?: boolean }
+  | { kind: "frame"; color: string; background: string };
+export type VideoTemplateKind = VideoTemplate["kind"];
+
+/**
+ * 逐词高亮（卡拉 OK）：念到的字换成 `color`。`marks` 按时间排列，`at` 为相对文字起点的秒数，
+ * `end` 为到这个词为止的字数（不计空白），即此刻起高亮的字数。
+ */
+export interface VideoKaraoke { color: string; marks: { at: number; end: number }[] }
 
 export interface VideoMarker {
   id: string;
@@ -168,7 +201,7 @@ export interface VideoDoc {
 
 /** 导出选项：默认导出整条时间线为 MP4。 */
 export interface VideoExportOptions {
-  format?: "mp4" | "gif" | "mp3" | "wav";
+  format?: "mp4" | "gif" | "mp3" | "wav" | "fcpxml" | "jianying";
   audioTracks?: string[];
   shownTracks?: string[];
   quality?: "high" | "medium" | "small";

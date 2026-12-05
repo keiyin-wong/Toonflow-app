@@ -30,6 +30,21 @@ export function lookOf(clip: VideoClip) {
   return Object.entries(looks).find(([, look]) => lookKeys.every(key => (clip[key] ?? neutral(key)) === (look.values[key] ?? neutral(key))))?.[0] ?? "custom";
 }
 
+/**
+ * 短剧字幕样式：「按对白生成字幕」、文稿面板与 Agent 共用。`karaoke` 为逐词高亮的默认颜色。
+ * 字号按画面高度的百分比，竖屏 9:16 下同样醒目。
+ */
+export const captionPresets: Record<string, { label: string; style: VideoTextStyle; karaoke: string }> = {
+  classic: { label: "白字黑边", style: subtitleStyle, karaoke: "#ffe14d" },
+  yellow: { label: "黄字黑边", style: { ...subtitleStyle, color: "#ffe14d" }, karaoke: "#ffffff" },
+  drama: { label: "短剧大字", style: { ...subtitleStyle, size: 5.2, strokeWidth: 18, y: 0.72, maxWidth: 0.9, shadow: true }, karaoke: "#ffd500" },
+  variety: { label: "综艺描边", style: { ...subtitleStyle, size: 5.6, color: "#ffe14d", stroke: "#7a1fa2", strokeWidth: 22, y: 0.7, shadow: true }, karaoke: "#ff5fa2" },
+  film: { label: "电影细字", style: { ...subtitleStyle, size: 3.4, bold: false, strokeWidth: 0, shadow: true, y: 0.88, letterSpacing: 4 }, karaoke: "#ffd27a" },
+  box: { label: "黑底白字", style: { ...subtitleStyle, size: 3.8, strokeWidth: 0, backgroundOpacity: 0.62, y: 0.82 }, karaoke: "#ffe14d" },
+  pink: { label: "粉色甜宠", style: { ...subtitleStyle, size: 4.8, color: "#ffffff", stroke: "#ff4f8b", strokeWidth: 18, y: 0.74 }, karaoke: "#ffe3ee" },
+  horror: { label: "悬疑红字", style: { ...subtitleStyle, size: 4.8, color: "#ff3b30", stroke: "#000000", strokeWidth: 16, shadow: true, y: 0.76 }, karaoke: "#ffffff" },
+};
+
 /** 文字预设。 */
 export const textPresets: { label: ReturnType<typeof msg>; text: string; style: VideoTextStyle }[] = [
   { label: msg`字幕`, text: "字幕", style: subtitleStyle },

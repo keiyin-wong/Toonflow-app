@@ -43,6 +43,23 @@
           ✓ {{ fileName(exportState.output) }}
           <el-button size="small" text @click="playOutput(exportState.output)">播放</el-button>
           <el-button size="small" text @click="reveal(exportState.output)">在文件夹中显示</el-button>
+          <span v-if="exportState.qa === 'running'" class="qaBadge">质检中…</span>
+          <el-popover v-else-if="exportState.qa && typeof exportState.qa === 'object'" placement="bottom-end" :width="380" trigger="click">
+            <template #reference>
+              <el-button size="small" text :type="'issues' in exportState.qa ? (exportState.qa.issues.some(issue => issue.level === 'error') ? 'danger' : exportState.qa.issues.length ? 'warning' : 'success') : 'danger'">
+                {{ "issues" in exportState.qa ? (exportState.qa.issues.length ? `质检 ${exportState.qa.issues.length} 个问题` : "质检通过") : "质检失败" }}
+              </el-button>
+            </template>
+            <div v-if="'issues' in exportState.qa" class="qaList">
+              <p class="qaHead">响度 {{ exportState.qa.lufs ?? "无声" }}{{ exportState.qa.lufs !== null ? " LUFS" : "" }} · 真峰值 {{ exportState.qa.peak ?? "—" }}{{ exportState.qa.peak !== null ? " dBTP" : "" }}</p>
+              <p v-if="!exportState.qa.issues.length">没有发现黑场、冻帧、长时间无声或响度问题。</p>
+              <p v-for="(issue, index) in exportState.qa.issues" :key="index" :class="['qaIssue', issue.level]">
+                <span>{{ issue.message }}</span>
+                <el-button v-if="issue.start !== undefined" size="small" text @click="seek(issue.start + (exportState.offset ?? 0))">定位</el-button>
+              </p>
+            </div>
+            <p v-else>{{ exportState.qa.error }}</p>
+          </el-popover>
         </template>
         <span v-else-if="exportState.state === 'error'" class="exportError" :title="exportState.error">导出失败：{{ exportState.error?.split("\n").pop() }}</span>
         <span v-else>已取消导出</span>
@@ -51,12 +68,13 @@
       <template v-if="projectPath">
         <button class="headIcon" :class="{ on: assetsOpen }" title="显示 / 隐藏素材面板" @click="assetsOpen = !assetsOpen"><icon-layout-sidebar :size="17" /></button>
         <button class="headIcon" :class="{ on: sourceOpen }" title="显示 / 隐藏源监视器：在素材中点击文件观看、标记入出点，再插入或覆盖" @click="sourceOpen = !sourceOpen"><icon-device-tv :size="17" /></button>
-        <button class="headIcon" :class="{ on: inspectorOpen }" title="显示 / 隐藏属性面板" @click="inspectorOpen = !inspectorOpen"><icon-layout-sidebar-right :size="17" /></button>
+        <button class="headIcon" :class="{ on: inspectorOpen && !transcriptOpen }" title="显示 / 隐藏属性面板" @click="toggleSide('inspector')"><icon-layout-sidebar-right :size="17" /></button>
+        <button class="headIcon" :class="{ on: transcriptOpen }" title="文稿：逐词转写对白，删字即剪、清理口癖、生成字幕" @click="toggleSide('transcript')"><icon-file-text :size="17" /></button>
         <el-popover trigger="click" placement="bottom-end" :width="380" :showArrow="false" :destroyOnClose="true">
           <template #reference>
             <button class="headIcon" title="快照：保存当前时间线，随时恢复"><icon-history :size="17" /></button>
           </template>
-          <snapshotsPanel :key="projectPath" :media="media" :project="projectPath" :doc="doc" @restore="restoreSnapshot" />
+          <snapshotsPanel :key="`${projectPath}#${snapshotsVersion}`" :media="media" :project="projectPath" :doc="doc" @restore="restoreSnapshot" />
         </el-popover>
         <button class="headIcon" title="快捷键（?）" @click="shortcutsVisible = true"><icon-keyboard :size="17" /></button>
         <button class="headIcon" :class="{ on: !!recording }" title="录制配音：从播放头开始边播边录（建议戴耳机），再次点击停止" @click="toggleRecording"><icon-microphone :size="17" /></button>
@@ -80,7 +98,7 @@
           <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
             @open="openSource" @add="addToTimeline" @menu="assetMenu" @fromCanvas="canvasPickerVisible = true" @importFiles="importFiles" @addOnlineAudio="addOnlineAudio"
             @addText="(text, style) => addItem({ text, style })" @addShape="kind => addItem({ text: '', style: shapeStyle, shape: newShape(kind, doc.width / doc.height) })"
-            @addSticker="emoji => addItem({ text: emoji, style: { ...shapeStyle, size: 12, font: 'Segoe UI Emoji' } })" @addEffect="addEffect"
+            @addSticker="emoji => addItem({ text: emoji, style: { ...shapeStyle, size: 12, font: 'Segoe UI Emoji' } })" @addTemplate="addTemplate" @addEffect="addEffect"
             @look="name => history.set(patchClips(history.content.value, selectedPictures.map(clip => clip.id), lookPatch(name)))"
             @blend="blend => history.set(patchClips(history.content.value, selectedPictures.map(clip => clip.id), { blend: blend === 'normal' ? undefined : blend }))"
             @transition="applyTransition" @importSrt="importSrtText" @exportSrt="exportSrt" />
@@ -100,10 +118,13 @@
             <div ref="programElement" class="programPane" :class="{ active: sourceOpen && focus === 'program' }" @pointerdown.capture="focus = 'program'">
               <videoPreview :history="history" :playing="playing" :rate="rate" :guides="guideMode" :zoom="zoom" :selection="selection"
                 @select="ids => (selection = ids)" @time="onClockTime" @ended="onEnded" @scale="value => (shownScale = value)" @zoom="value => (zoom = value)" />
-              <scrubBar :length="length" @seek="seek" />
+              <scrubBar :length="length" @seek="pointerSeek" />
               <div class="previewBar">
                 <span class="timecode"><b><liveTime :format="value => smpte(value, doc.fps)" /></b><span class="total"> / {{ smpte(length, doc.fps) }}</span></span>
                 <span v-if="rate !== 1 && playing" class="rateBadge">{{ rate > 0 ? "▶" : "◀" }} {{ Math.abs(rate) }}×</span>
+                <el-select class="ratePick" :modelValue="playRate" size="small" title="播放速度" @change="value => { playRate = Number(value); if (playing && rate > 0) rate = playRate; }">
+                  <el-option v-for="value in playRates" :key="value" :label="`${value}×`" :value="value" />
+                </el-select>
                 <span class="spacer" />
                 <button class="barIcon" title="开头（Home）" @click="seek(0)"><icon-player-track-prev :size="15" /></button>
                 <button class="barIcon" title="后退一帧（←）· Shift：一秒" @click="seek(now() - 1 / doc.fps)"><icon-player-skip-back :size="15" /></button>
@@ -128,9 +149,10 @@
           </div>
         </section>
 
-        <section v-if="inspectorOpen" class="videoCard inspectorCard" :style="{ width: `${inspectorWidth}px` }">
+        <section v-if="inspectorOpen || transcriptOpen" class="videoCard inspectorCard" :style="{ width: `${inspectorWidth}px` }">
           <div class="paneHandle left" title="拖动调整宽度 · 双击恢复" @pointerdown="startResize($event, 'inspector')" @dblclick="inspectorWidth = 320" />
-          <videoInspector :history="history" :selection="selection" :time="time" @seek="seek" @detachAudio="detach" @freeze="id => void freezeFrame(id)" />
+          <transcriptPanel v-if="transcriptOpen" :key="projectPath" :history="history" :selection="selection" :time="time" :media="media" @seek="seek" />
+          <videoInspector v-else :history="history" :selection="selection" :time="time" @seek="seek" @detachAudio="detach" @freeze="id => void freezeFrame(id)" />
         </section>
       </div>
 
@@ -172,7 +194,7 @@
           <el-button size="small" text title="缩放到显示整个视频" @click="fitTimeline">适应</el-button>
         </div>
         <videoTimeline ref="timelineRef" :history="history" :time="time" :pps="pps" :selection="selection" :snapping="snapping" :heights="heights" :range="range"
-          @pps="value => (pps = value)" @select="ids => (selection = ids)" @seek="seek" @drop="onDrop" @sourceDrop="dropSource" @onlineDrop="(music, track, at) => addOnlineAudio(music.url, music.name, track, at)" @menu="timelineMenu" @addTrack="kind => history.set(addTrack(history.content.value, kind).doc)" @height="setHeight" />
+          @pps="value => (pps = value)" @select="ids => (selection = ids)" @seek="pointerSeek" @drop="onDrop" @sourceDrop="dropSource" @onlineDrop="(music, track, at) => addOnlineAudio(music.url, music.name, track, at)" @menu="timelineMenu" @addTrack="kind => history.set(addTrack(history.content.value, kind).doc)" @height="setHeight" />
       </section>
     </template>
 
@@ -205,15 +227,25 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type { VideoClip, VideoDirection, VideoDoc, VideoEffectKind, VideoExportOptions, VideoShape, VideoTextStyle, VideoTrack, VideoTransitionKind } from "./types";
 import type { TextSnapshot } from "@/lib/workspaceFiles";
 import { useHistory } from "./useHistory";
+import { linkClips, syncLinks, unlinkClips } from "./links";
+import { safePlatforms, type SafePlatform } from "./safeZone";
 import { createMedia, videoFolders } from "./media";
-import { createVideoProject, listVideoProjects, readVideoProject, saveVideoProject, serializeVideo, type VideoProjectEntry } from "./videoFile";
+import { createVideoProject, listVideoProjects, makeSnapshot, readSnapshots, readVideoProject, saveVideoProject, serializeVideo, writeSnapshots, type VideoProjectEntry, type VideoSnapshot } from "./videoFile";
 import { guides, type GuideMode } from "./guides";
-import { lookPatch } from "./presets";
+import { captionPresets, lookPatch } from "./presets";
 import { markAt, putRange, rangeClip, type SourceMarks } from "./sourceEdit";
 import { stepZoom, zoomSteps } from "./viewZoom";
-import { applyOps, describeDoc, probeOps } from "./agentOps";
+import { analyzeClip, analyzeOps, applyOps, clipHighlights, describeDoc, probeOps, sampleCache } from "./agentOps";
+import { docToFcpxml } from "./fcpxml";
+import { sceneTimes } from "./scenes";
+import { describeWords, findWords, wordTimes } from "./transcript";
+import { autoColorPatch, colorStats, describeColor } from "./colorMatch";
+import { sameValue } from "./merge";
+import { captionKaraoke, captionPreset, whisperLanguage } from "./whisper";
+import { describeQa, type QaReport } from "./exportQa";
+import { newTemplate, setTemplateLoader, templateSeconds } from "./phoneUi";
 import {
-  addEffectTrack, addTrack, asPhoto, canJoin, clipLength, closeGaps, copyItems, detachAudio, docLength, duplicate, effectSeconds, effectTrackFor, extOf, fileName, fits, formatSrt,
+  addEffectTrack, addTrack, asPhoto, canJoin, frameClip, placeTemplate, clipLength, closeGaps, copyItems, detachAudio, docLength, duplicate, effectSeconds, effectTrackFor, extOf, fileName, fits, fonts, formatSrt,
   freeTrackAt, gapAt, insertIndex, itemsAcross, joinItems, magneticTrack, mediaKind, mergeDocs, newDoc, newEffect, newShape, normalizeDoc, parseSrt, pasteItems, patchClips,
   patchTexts, patchTracks, placeAll, placeClip, remove, removeRange, shapeStyle, smpte, snapPoints, splitItems, subtitleStyle, syncDelete, textSeconds, trim, uid, type Clipboard,
 } from "./timeline";
@@ -221,6 +253,7 @@ import assetsPanel from "./components/assetsPanel.vue";
 import videoPreview from "./components/videoPreview.vue";
 import videoTimeline, { type MenuTarget, type ProgramRange } from "./components/videoTimeline.vue";
 import videoInspector from "./components/videoInspector.vue";
+import transcriptPanel from "./components/transcriptPanel.vue";
 import sourceMonitor, { type SourceControl, type SourceFile } from "./components/sourceMonitor.vue";
 import scrubBar from "./components/scrubBar.vue";
 import liveTime from "./components/liveTime.vue";
@@ -230,11 +263,13 @@ import canvasPicker from "./components/canvasPicker.vue";
 import snapshotsPanel from "./components/snapshotsPanel.vue";
 
 type SaveState = "saved" | "unsaved" | "saving" | "error";
-type ExportState = { state: "running" | "done" | "error" | "cancelled"; progress: number; output: string; error?: string; controller?: AbortController };
+/** `qa`：MP4 导出后的自动质检，进行中为 "running"，失败为错误文字；`offset` 为导出范围起点（成片秒换算回时间线）。 */
+type ExportState = { state: "running" | "done" | "error" | "cancelled"; progress: number; output: string; error?: string; controller?: AbortController; qa?: QaReport | "running" | { error: string }; offset?: number };
 
 const workspaceStore = useWorkspaceStore();
 const directory = workspaceStore.project?.directory ?? "";
 const media = createMedia(directory);
+setTemplateLoader(path => media.url(path));
 provide("videoMedia", media);
 const clock = shallowRef(0);
 provide("videoClock", clock);
@@ -258,7 +293,7 @@ const projects = shallowRef<VideoProjectEntry[] | null>(null);
 const projectPath = ref("");
 const projectListVisible = ref(false);
 const loadingProject = ref(false);
-const history = useHistory<VideoDoc>(newDoc());
+const history = useHistory<VideoDoc>(newDoc(), syncLinks);
 const doc = computed(() => history.content.value);
 const places = computed(() => placeAll(doc.value));
 const length = computed(() => docLength(doc.value, places.value));
@@ -268,6 +303,35 @@ const projectName = computed(() => projectPath.value.split("/").pop()!.replace(/
 const time = ref(0);
 const playing = ref(false);
 const rate = ref(1);
+/** 播放速度（空格播放时使用；J / L 倍速仍按 1 倍起）。 */
+const playRate = persisted("playRate", 1);
+const playRates = [0.25, 0.5, 1, 1.5, 2, 4];
+/** 每个工程上次的播放头位置，重新打开时回到这里。 */
+const playheads = persisted<Record<string, number>>("playheads", {});
+watch(time, value => {
+  if (!projectPath.value || playing.value) return;
+  playheads.value = { ...playheads.value, [projectPath.value]: Math.round(value * 1000) / 1000 };
+});
+
+/** 声卡输出延迟（秒）：播放中按 M 打标记时减去，标记落在听到的位置。只测量一次，Windows 常报 0。 */
+let measuredLatency: number | null = null;
+function audioLatency() {
+  if (measuredLatency !== null) return measuredLatency;
+  try {
+    const context = new AudioContext();
+    measuredLatency = Math.min(0.3, Math.max(0, (context.baseLatency ?? 0) + (context.outputLatency ?? 0)));
+    void context.close();
+  } catch {
+    measuredLatency = 0;
+  }
+  return measuredLatency;
+}
+
+/** 在时间线上点击或拖动定位是编辑动作：先暂停，选中的画面保持不动。 */
+function pointerSeek(value: number) {
+  playing.value = false;
+  seek(value);
+}
 const now = () => clock.value;
 let lastCommit = 0;
 const selection = ref<string[]>([]);
@@ -295,6 +359,13 @@ const inspectorWidth = persisted("inspectorWidth", 320);
 const sourceShare = persisted("sourceShare", 0.5);
 const assetsOpen = persisted("assetsOpen", true);
 const inspectorOpen = persisted("inspectorOpen", true);
+const transcriptOpen = persisted("transcriptOpen", false);
+/** 属性面板与文稿共用右侧位置：点亮的那个再点一次就收起。 */
+function toggleSide(which: "inspector" | "transcript") {
+  const shown = (inspectorOpen.value || transcriptOpen.value) && transcriptOpen.value === (which === "transcript");
+  inspectorOpen.value = !shown;
+  transcriptOpen.value = !shown && which === "transcript";
+}
 const sourceOpen = persisted("sourceOpen", false);
 const snapping = persisted("snapping", true);
 const rippleOn = persisted("ripple", false);
@@ -385,7 +456,7 @@ async function openProject(path: string) {
     localStorage.setItem(storage(`last:${directory}`), path);
     history.reset(loaded.doc);
     playing.value = false;
-    seek(0);
+    seek(playheads.value[path] ?? 0);
     selection.value = [];
     saveState.value = "saved";
     void backfillSizes(loaded.doc);
@@ -416,23 +487,30 @@ async function renameProject(path: string) {
   } catch {
     return;
   }
-  const target = `${path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : ""}${name.trim()}.json`;
-  if (target === path) return;
   try {
-    if (path === projectPath.value) await flushSave();
-    while (saving) await saving;
-    saving = media.files.rename(path, target).then(() => {
-      if (path === projectPath.value) {
-        projectPath.value = target;
-        localStorage.setItem(storage(`last:${directory}`), target);
-      }
-    }).finally(() => { saving = null; });
-    await saving;
-    await flushSave();
-    await loadProjects();
+    await renameProjectTo(path, name);
   } catch (error) {
     report(error);
   }
+}
+
+/** 重命名工程文件；当前打开的工程先保存并跟随新路径。返回新路径。 */
+async function renameProjectTo(path: string, name: string) {
+  if (!name.trim() || /[\\/:*?"<>|]/.test(name)) throw new Error(translate("名称不能为空或包含特殊字符"));
+  const target = `${path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : ""}${name.trim()}.json`;
+  if (target === path) return path;
+  if (path === projectPath.value) await flushSave();
+  while (saving) await saving;
+  saving = media.files.rename(path, target).then(() => {
+    if (path === projectPath.value) {
+      projectPath.value = target;
+      localStorage.setItem(storage(`last:${directory}`), target);
+    }
+  }).finally(() => { saving = null; });
+  await saving;
+  await flushSave();
+  await loadProjects();
+  return target;
 }
 
 async function deleteProject(path: string) {
@@ -581,7 +659,7 @@ function onEnded() {
 
 function togglePlay() {
   if (!length.value) return;
-  rate.value = 1;
+  rate.value = playRate.value;
   if (!playing.value && now() >= (loop.value ? range.value.out ?? length.value : length.value) - 1e-3) seek(loop.value ? range.value.in ?? 0 : 0);
   playing.value = !playing.value;
 }
@@ -709,6 +787,41 @@ function importSrtText(text: string, name: string, trackId: string) {
   history.set(value => ({ ...value, texts: [...value.texts.filter(item => item.track !== trackId), ...cues.map(cue => ({ id: uid(), track: trackId, text: cue.text, start: cue.start, duration: cue.end - cue.start, style }))] }));
 }
 
+/** 右键菜单的声音分析与镜头检测操作：与 Agent 的 editVideo 共用实现，整批算一次撤销。 */
+async function audioOps(ops: Parameters<typeof applyOps>[1], message: string) {
+  const session = projectSession;
+  const base = history.content.value;
+  busy.value = message;
+  try {
+    const analysis = await analyzeOps(base, ops, media);
+    if (!currentSession(session)) return;
+    if (history.content.value !== base) return ElMessage.warning(translate("分析期间工程已修改，请重试"));
+    const result = applyOps(base, ops, new Map(), analysis);
+    if (result.doc !== base) history.set(result.doc);
+    ElMessage.success(result.notes.join("；") || translate("完成"));
+  } catch (error) {
+    report(error);
+  } finally {
+    if (currentSession(session)) busy.value = "";
+  }
+}
+
+/** 人声分离：分离期间在顶部显示进度，完成后把人声 / 伴奏放到音轨上。 */
+async function separateClip(id: string, keep: "voice" | "music" | "both") {
+  const clip = history.content.value.clips.find(item => item.id === id);
+  if (!clip) return;
+  const session = projectSession;
+  busy.value = translate("正在分离人声…");
+  try {
+    await media.stemsOf(clip.src, undefined, (progress, label) => { if (currentSession(session)) busy.value = `${label} ${Math.round(progress)}%`; });
+  } catch (error) {
+    if (currentSession(session)) busy.value = "";
+    return report(error);
+  }
+  if (currentSession(session)) busy.value = "";
+  await audioOps([{ op: "separateVoice", id, keep }], translate("正在分离人声…"));
+}
+
 function exportSrt(track: VideoTrack) {
   const texts = doc.value.texts.filter(item => item.track === track.id);
   if (!texts.length) return ElMessage.warning(t`${track.name} 上没有文字`);
@@ -734,6 +847,24 @@ function addItem(item: { text: string; style: VideoTextStyle; shape?: VideoShape
   const start = now();
   history.set(value => ({ ...value, texts: [...value.texts, { id, track, start, duration: textSeconds, ...item }] }));
   selection.value = [id];
+}
+
+/** 在播放头处添加手机界面模板。 */
+function addTemplate(name: string) {
+  const template = newTemplate(name);
+  const placed = placeTemplate(history.content.value, template, now(), templateSeconds[template.kind]);
+  history.set(placed.doc);
+  selection.value = [placed.id];
+}
+
+function framePhone(id: string) {
+  try {
+    const result = frameClip(history.content.value, id);
+    history.set(result.doc);
+    if (result.frame) selection.value = [result.frame];
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** 在播放头处添加特效，放到有空位的最上层视频轨（没有时新建特效轨）。 */
@@ -942,9 +1073,19 @@ async function runExport(options: VideoExportOptions, signal?: AbortSignal) {
   const exportSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   exportState.value = { state: "running", progress: 0, output: "", controller };
   try {
-    const output = await media.runExport(history.content.value, options, projectName.value, progress => { if (exportState.value) exportState.value.progress = progress; }, exportSignal);
-    exportState.value = { state: "done", progress: 1, output };
+    let installed: string[] | undefined;
+    const output = options.format === "fcpxml"
+      ? await media.writeNew(videoFolders.exports, `${projectName.value}.fcpxml`, docToFcpxml(history.content.value, directory, projectName.value))
+      : options.format === "jianying"
+      ? await media.exportJianying(history.content.value, projectName.value).then(result => { installed = result.installed; return result.folder; })
+      : await media.runExport(history.content.value, options, projectName.value, progress => { if (exportState.value) exportState.value.progress = progress; }, exportSignal);
+    exportState.value = { state: "done", progress: 1, output, offset: options.range?.start ?? 0 };
     refresh.value++;
+    if (options.format === undefined || options.format === "mp4") void checkExport(output, options);
+    if (installed) {
+      if (installed.length) ElMessage.success(`${translate("已放入剪映草稿目录，重新打开剪映即可在草稿列表看到")}：${installed.map(fileName).join("、")}`);
+      else ElMessage.warning(translate("没有找到剪映或 CapCut 的草稿目录：请把 exports 里的草稿文件夹复制到剪映「草稿位置」里"));
+    }
     return output;
   } catch (error) {
     exportState.value = exportSignal.aborted
@@ -952,6 +1093,22 @@ async function runExport(options: VideoExportOptions, signal?: AbortSignal) {
       : { state: "error", progress: 0, output: "", error: error instanceof Error ? error.message : String(error) };
     throw error;
   }
+}
+
+/** 导出质检：图片片段处的静止画面不算冻帧。结果写回导出状态，Agent 导出时一并返回。 */
+let qaJob: Promise<QaReport> | null = null;
+function checkExport(output: string, options: VideoExportOptions) {
+  const doc = history.content.value;
+  const offset = options.range?.start ?? 0;
+  const places = placeAll(doc);
+  const stills = doc.clips.filter(clip => clip.kind === "image").map(clip => ({ start: places.get(clip.id)!.start - offset, end: places.get(clip.id)!.end - offset }));
+  const state = exportState.value!;
+  state.qa = "running";
+  const job = media.checkFile(output, stills);
+  qaJob = job;
+  job.then(report => { if (exportState.value?.output === output) exportState.value.qa = report; })
+    .catch(error => { if (exportState.value?.output === output) exportState.value.qa = { error: error instanceof Error ? error.message : String(error) }; });
+  return job;
 }
 
 // ---- Agent ----
@@ -982,7 +1139,11 @@ async function agentCall(name: string, args: Record<string, unknown>, signal: Ab
   if (name === "openVideoProject") {
     const session = projectSession;
     await flushSave();
-    const path = typeof args.create === "string" ? await createVideoProject(media.files, args.create) : String(args.path);
+    const sizes: Record<string, [number, number]> = { "9:16": [1080, 1920], "16:9": [1920, 1080], "1:1": [1080, 1080], "4:5": [1080, 1350], "3:4": [1080, 1440] };
+    const size = typeof args.aspect === "string" ? sizes[args.aspect] : undefined;
+    const path = typeof args.create === "string"
+      ? await createVideoProject(media.files, args.create, size ? { ...newDoc(), width: size[0], height: size[1] } : undefined)
+      : String(args.path);
     if (!currentSession(session)) throw new Error("工作区已切换，本次调用已停止");
     await loadProjects();
     if (!projects.value?.some(item => item.path === path)) throw new Error(`没有剪辑工程 ${path}`);
@@ -991,25 +1152,161 @@ async function agentCall(name: string, args: Record<string, unknown>, signal: Ab
     if (projectPath.value !== path) throw new Error("剪辑工程打开失败");
     return agentState();
   }
+  if (name === "probeVideoMedia") {
+    const results = [];
+    for (const path of args.paths as string[]) {
+      signal.throwIfAborted();
+      results.push(await media.probe(path).then(info => ({ path, kind: mediaKind(path), ...info }), error => ({ path, error: error instanceof Error ? error.message : String(error) })));
+    }
+    return { media: results };
+  }
+  if (name === "listVideoFonts") return { fonts, note: "setTextStyle font 也可以填本机已安装的其他字体名" };
+  if (name === "manageVideoProjects") {
+    if (args.action === "rename") {
+      const path = String(args.path);
+      if (!(await listVideoProjects(media.files)).some(item => item.path === path)) throw new Error(`没有剪辑工程 ${path}`);
+      await renameProjectTo(path, String(args.name));
+    } else if (args.action === "duplicate") {
+      const path = String(args.path);
+      if (path === projectPath.value) await flushSave();
+      const { doc: copy } = await readVideoProject(media.files, path);
+      await createVideoProject(media.files, typeof args.name === "string" ? args.name : `${fileName(path).replace(/\.json$/i, "")} 副本`, copy);
+    }
+    await loadProjects();
+    return { projects: projects.value ?? [], current: projectPath.value || null };
+  }
+  if (name === "viewVideoFrames" && typeof args.path === "string") {
+    return { images: await media.peekFrames(history.content.value, args.times as number[], Number(args.width ?? 480), args.path, signal) };
+  }
   if (!projectPath.value) throw new Error("还没有打开剪辑工程，先用 openVideoProject 打开或新建");
+  if (name === "viewVideoFrames") {
+    const total = length.value;
+    if (!total) throw new Error("时间线是空的");
+    const times = (args.times as number[]).map(time => Math.min(time, Math.max(0, total - 0.01)));
+    return { length: Math.round(total * 1000) / 1000, images: await media.peekFrames(history.content.value, times, Number(args.width ?? 480), undefined, signal) };
+  }
+  if (name === "findVideoHighlights") {
+    const options = { count: args.count as number, length: args.length as number, query: args.query as string | undefined };
+    if (typeof args.path === "string") {
+      const clip = await media.clipFor(args.path, "");
+      if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) throw new Error(`${args.path} 不是视频或音频文件`);
+      return { path: args.path, duration: clip.out, highlights: await clipHighlights(clip, media, options, signal), note: "时间为源文件秒；放上时间线后可用 trim 取其中一段，或 editVideo highlightReel" };
+    }
+    const results = [];
+    for (const id of args.ids as string[]) {
+      signal.throwIfAborted();
+      const doc = history.content.value;
+      const clip = doc.clips.find(item => item.id === id);
+      if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) throw new Error(`${id} 不是时间线上的视频或音频片段`);
+      const place = placeAll(doc).get(id)!;
+      const speed = clip.speed ?? 1;
+      const toTimeline = (t: number) => Math.round((place.start + (t - clip.in) / speed) * 1000) / 1000;
+      const picks = await clipHighlights(clip, media, options, signal);
+      results.push({ id, name: clip.name, highlights: picks.map(pick => ({ ...pick, timelineStart: toTimeline(pick.start), timelineEnd: toTimeline(pick.end) })) });
+    }
+    return { clips: results, note: "start/end 为源文件秒，timelineStart/timelineEnd 为当前时间线秒；按得分从高到低" };
+  }
+  if (name === "inspectVideoColor") {
+    const results = [];
+    for (const id of args.ids as string[]) {
+      signal.throwIfAborted();
+      const clip = history.content.value.clips.find(item => item.id === id);
+      if (!clip || (clip.kind !== "video" && clip.kind !== "image")) throw new Error(`${id} 不是时间线上的视频或图片片段`);
+      const stats = colorStats(await media.colorFramesOf(clip.src, clip.in, clip.out, signal));
+      results.push({ id, name: clip.name, ...stats, verdict: describeColor(stats), suggested: autoColorPatch(stats), current: { brightness: clip.brightness ?? 1, contrast: clip.contrast ?? 1, saturation: clip.saturation ?? 1 } });
+    }
+    return { clips: results, note: "统计的是素材原始画面（未含片段调色）；suggested 为 autoColor 会设置的值" };
+  }
+  if (name === "videoVersions") {
+    const project = projectPath.value;
+    const list = await readSnapshots(media.files, project);
+    const describe = (items: VideoSnapshot[]) => items.map(({ id, name: label, createdAt, clips, length: seconds }) => ({ id, name: label, createdAt: new Date(createdAt).toISOString(), clips, length: Math.round(seconds * 1000) / 1000 }));
+    if (args.action === "save") {
+      const label = typeof args.name === "string" && args.name ? args.name : new Date().toLocaleString();
+      const next = [makeSnapshot(label, history.content.value), ...list];
+      await writeSnapshots(media.files, project, next, media.ensureDirectory);
+      snapshotsVersion.value++;
+      return { snapshots: describe(next) };
+    }
+    if (args.action === "restore") {
+      const item = list.find(snapshot => snapshot.id === args.id);
+      if (!item) throw new Error(`没有快照 ${String(args.id)}`);
+      const current = history.content.value;
+      const next = list.some(snapshot => sameValue(snapshot.doc, current)) ? list : [makeSnapshot(t`恢复“${item.name}”之前`, current), ...list];
+      if (next !== list) await writeSnapshots(media.files, project, next, media.ensureDirectory);
+      if (projectPath.value !== project || history.content.value !== current) throw new Error("剪辑工程在此期间已被修改，请重试");
+      restoreSnapshot(item.doc, item.name);
+      snapshotsVersion.value++;
+      return { ...agentState(), restored: item.name };
+    }
+    return { snapshots: describe(list) };
+  }
   if (name === "editVideo") {
     if (args.revision !== revisionOf()) throw new Error("剪辑工程在此期间已被修改，请重新 getVideoEditor 后基于最新内容重做");
     const ops = args.ops as Parameters<typeof applyOps>[1];
     const base = history.content.value;
     const path = projectPath.value;
     const probed = await probeOps(ops, media.clipFor);
+    const analysis = await analyzeOps(base, ops, media, signal);
     signal.throwIfAborted();
     if (projectPath.value !== path || history.content.value !== base) throw new Error("剪辑工程在读取素材期间已被修改，请重新 getVideoEditor 后再试");
-    const result = applyOps(base, ops, probed);
+    const result = applyOps(base, ops, probed, analysis);
     if (result.doc !== base) history.set(result.doc);
     if (result.made.length) selection.value = result.made.filter(id => result.doc.clips.some(clip => clip.id === id) || result.doc.texts.some(text => text.id === id));
-    return { ...agentState(), made: result.made };
+    return { ...agentState(), made: result.made, ...(result.notes.length && { notes: result.notes }) };
+  }
+  if (name === "analyzeVideoAudio") {
+    const samples = sampleCache(media.samplesOf);
+    const results = [];
+    for (const id of args.ids as string[]) {
+      signal.throwIfAborted();
+      const clip = history.content.value.clips.find(item => item.id === id);
+      if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) throw new Error(`${id} 不是时间线上的视频或音频片段`);
+      results.push(await analyzeClip(clip, await samples(clip.src), args as { thresholdDb?: number; minSilence?: number; pad?: number }));
+    }
+    return { clips: results };
+  }
+  if (name === "transcribeVideo") {
+    if (typeof args.language === "string") whisperLanguage.value = args.language;
+    const results = [];
+    for (const id of args.ids as string[]) {
+      signal.throwIfAborted();
+      const clip = history.content.value.clips.find(item => item.id === id);
+      if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) throw new Error(`${id} 不是时间线上的视频或音频片段`);
+      const words = await media.transcriptOf(clip.src, signal);
+      const times = wordTimes(history.content.value, id, words);
+      if (typeof args.query === "string") results.push({ id, name: clip.name, src: clip.src, total: words.length, found: findWords(words, times, args.query) });
+      else results.push({ id, name: clip.name, src: clip.src, total: words.length, visible: times.filter(time => time !== null).length, words: describeWords(words, times) });
+    }
+    return { clips: results, format: "每行：词序号 源文件秒 词；cutWords 用词序号" };
+  }
+  if (name === "detectVideoScenes") {
+    const results = [];
+    for (const id of args.ids as string[]) {
+      signal.throwIfAborted();
+      const clip = history.content.value.clips.find(item => item.id === id);
+      if (!clip || clip.kind !== "video") throw new Error(`${id} 不是时间线上的视频片段`);
+      const scenes = await media.scenesOf(clip.src, args as { threshold?: number; minScene?: number }, signal);
+      results.push({ id, name: clip.name, scenes, timeline: sceneTimes(history.content.value, id, scenes).map(time => Math.round(time * 1000) / 1000) });
+    }
+    return { clips: results };
+  }
+  if (name === "undoVideo") {
+    const redo = args.redo === true;
+    let done = 0;
+    for (; done < Number(args.steps ?? 1); done++) {
+      if (redo ? !history.canRedo.value : !history.canUndo.value) break;
+      if (redo) history.redo();
+      else history.undo();
+    }
+    return { ...agentState(), [redo ? "redone" : "undone"]: done };
   }
   if (name === "exportVideo") {
     if (!length.value) throw new Error("时间线是空的，没有可导出的内容");
     if (exportState.value?.state === "running") throw new Error("正在导出，等这次导出完成后再试");
     const output = await runExport(args as VideoExportOptions, signal);
-    return { output, format: args.format ?? "mp4", length: Math.round(length.value * 1000) / 1000 };
+    const qa = (args.format ?? "mp4") === "mp4" && qaJob ? await qaJob.then(describeQa, error => `质检失败：${error instanceof Error ? error.message : String(error)}`) : undefined;
+    return { output, format: args.format ?? "mp4", length: Math.round(length.value * 1000) / 1000, ...(qa && { qa }) };
   }
   throw new Error(`未知剪辑操作 ${name}`);
 }
@@ -1124,6 +1421,7 @@ function fullScreen() {
   else void programElement.value?.requestFullscreen().catch(() => {});
 }
 
+const snapshotsVersion = ref(0);
 function restoreSnapshot(value: VideoDoc, name: string) {
   history.set(value);
   selection.value = [];
@@ -1189,6 +1487,9 @@ function dropSource(track: VideoTrack, at: number) {
 
 // ---- 菜单 ----
 
+/** 选中项里的视频与音频片段（可联动的）。 */
+const linkable = (ids: string[]) => ids.filter(id => doc.value.clips.some(item => item.id === id && item.kind !== "effect"));
+
 function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
   const session = projectSession;
   const items: MenuItem[] = [];
@@ -1216,12 +1517,65 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
       { label: (clip ? clip.hidden : text?.hidden) ? translate("显示") : translate("隐藏"), hint: translate("不绘制画面，片段声音照常播放"), onClick: () => toggleFlag("hidden", ids) },
       { label: translate("复制"), keys: "Ctrl+C", onClick: () => copy(ids) },
       ...(clip && clip.kind !== "image" && clip.kind !== "effect" ? [{ label: clip.muted ? translate("取消静音") : translate("静音"), onClick: () => history.set(patchClips(history.content.value, [clip.id], { muted: !clip.muted || undefined })) }] : []),
-      ...(clip && clip.kind === "video" && itemTrack?.kind === "video" ? [{ label: translate("分离音频"), hint: translate("声音成为音频轨上的独立片段"), onClick: () => detach(clip.id) }] : []),
+      ...(clip && clip.kind === "video" && itemTrack?.kind === "video" ? [{ label: translate("分离音频"), hint: translate("声音成为音频轨上的独立片段，与画面联动"), onClick: () => detach(clip.id) }] : []),
+      ...(clip && clip.kind !== "effect" && linkable(ids).length > 1 ? [{ label: translate("音画联动"), hint: translate("选中的片段一起移动、修剪、切开和删除"), onClick: () => history.set(linkClips(history.content.value, linkable(ids))) }] : []),
+      ...(clip && ids.some(id => doc.value.clips.find(item => item.id === id)?.link) ? [{ label: translate("解除联动"), hint: translate("之后可以单独移动画面或声音"), onClick: () => history.set(unlinkClips(history.content.value, ids)) }] : []),
+      ...((text && !text.template) || (clip && clip.kind !== "audio" && clip.kind !== "effect" && itemTrack?.kind === "video" && !itemTrack.magnetic) ? [{
+        label: translate("移进安全区"), hint: translate("避开平台的按钮、标题与文案；放不下时缩小"),
+        submenu: (Object.keys(safePlatforms) as SafePlatform[]).map(platform => ({ label: translate(safePlatforms[platform]), onClick: () => void audioOps([{ op: "safeZone", platform, ids }], translate("正在调整…")) })),
+      }] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "audio") ? [{
+        label: translate("只保留精彩片段"), hint: translate("按音量、声音起伏和画面动作挑出最热闹的几段，其余切掉"),
+        submenu: ([[3, 5], [5, 3], [1, 15], [1, 30]] as const).map(([count, length]) => ({ label: t`${count} 段，每段约 ${length} 秒`, onClick: () => void audioOps([{ op: "highlightReel", id: clip.id, count, length }], translate("正在分析声音与画面…")) })),
+      }] : []),
       ...(clip && clip.kind !== "effect" && itemTrack?.kind === "video" ? [
         { label: translate("填充画面"), submenu: (["fit", "fill", "blur"] as const).map(fit => ({ label: translate({ fit: "适应（黑边）", fill: "填充（裁切）", blur: "适应 + 模糊背景" }[fit]), checked: (clip.fit ?? "fit") === fit, onClick: () => history.set(patchClips(history.content.value, ids, { fit: fit === "fit" ? undefined : fit })) })) },
         { label: translate("做成老照片"), hint: translate("缩小、加白边、叠在模糊背景上，并在角落写日期"), onClick: () => photo(clip.id) },
+        { label: translate("放进手机外框"), hint: translate("画面缩进手机屏幕，没有外框时自动添加"), onClick: () => framePhone(clip.id) },
       ] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "image") ? [{
+        label: translate("自动调色"), hint: translate("按画面亮度、反差、饱和度自动调整"),
+        onClick: () => void audioOps([{ op: "autoColor", ids: ids.filter(id => history.content.value.clips.some(item => item.id === id && (item.kind === "video" || item.kind === "image"))) }], translate("正在分析画面…")),
+      }] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "audio") && ids.filter(id => history.content.value.clips.some(item => item.id === id && (item.kind === "video" || item.kind === "audio"))).length > 1 ? [{
+        label: translate("多机位同步（按声音对齐）"), hint: translate("以右键的片段为准，其他选中片段移到上方各自的轨道并对齐"),
+        onClick: () => void audioOps([{ op: "multicamSync", reference: clip.id, ids: ids.filter(id => id !== clip.id && history.content.value.clips.some(item => item.id === id && (item.kind === "video" || item.kind === "audio"))) }], translate("正在对齐声音…")),
+      }] : []),
+      ...(clip && clip.kind === "video" && itemTrack?.kind === "video" ? [{
+        label: translate("自动跟随主体（换画幅）"), hint: translate("横屏素材放进竖屏（或反过来）时，取景自动跟着人物移动"),
+        onClick: () => void audioOps([{ op: "reframe", ids: ids.filter(id => history.content.value.clips.some(item => item.id === id && item.kind === "video")) }], translate("正在分析画面…")),
+      }] : []),
       ...(clip && clip.kind === "video" && itemTrack?.kind === "video" && inside ? [{ label: translate("在播放头处定格"), hint: translate("把这一帧保持 2 秒后继续播放"), onClick: () => void freezeFrame(clip.id) }] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "audio") ? [{
+        label: translate("文稿"), submenu: [
+          { label: translate("打开文稿（逐词转写）"), hint: translate("像改文档一样删字剪视频"), onClick: () => { selection.value = [clip.id]; inspectorOpen.value = true; transcriptOpen.value = true; } },
+          { label: translate("清理口癖与重复"), hint: translate("嗯、呃、um 与紧接着重说的词组"), onClick: () => void audioOps([{ op: "cleanSpeech", id: clip.id }], translate("正在转写…")) },
+          { label: translate("按对白生成字幕"), onClick: () => void audioOps([{ op: "speechSubtitles", ids: [clip.id], preset: captionPreset.value in captionPresets ? captionPreset.value : undefined, karaoke: captionKaraoke.value === "1" }], translate("正在转写…")) },
+        ],
+      }] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "audio") ? [{
+        label: translate("人声分离"), submenu: [
+          { label: translate("人声与伴奏分到两条音轨"), hint: translate("本地 BS-Roformer，原片段静音"), onClick: () => void separateClip(clip.id, "both") },
+          { label: translate("只保留人声（去背景音乐）"), onClick: () => void separateClip(clip.id, "voice") },
+          { label: translate("只保留伴奏（去人声）"), onClick: () => void separateClip(clip.id, "music") },
+        ],
+      }] : []),
+      ...(clip && clip.kind === "video" ? [{
+        label: translate("镜头检测"), submenu: [
+          { label: translate("在镜头切换处切开"), onClick: () => void audioOps([{ op: "splitScenes", id: clip.id }], translate("正在检测镜头…")) },
+          { label: translate("在镜头切换处加标记"), onClick: () => void audioOps([{ op: "sceneMarkers", id: clip.id }], translate("正在检测镜头…")) },
+          { label: translate("灵敏检测（含渐变）并切开"), hint: translate("阈值 0.15，叠化等渐变转场也会切开"), onClick: () => void audioOps([{ op: "splitScenes", id: clip.id, threshold: 0.15 }], translate("正在检测镜头…")) },
+        ],
+      }] : []),
+      ...(clip && (clip.kind === "video" || clip.kind === "audio") ? [{
+        label: translate("声音分析"), submenu: [
+          { label: translate("去除静音停顿"), onClick: () => void audioOps([{ op: "removeSilence", id: clip.id }], translate("正在检测静音…")) },
+          { label: translate("检测节拍并标记"), onClick: () => void audioOps([{ op: "beatMarkers", id: clip.id }], translate("正在检测节拍…")) },
+          { label: translate("只标记每小节重拍"), onClick: () => void audioOps([{ op: "beatMarkers", id: clip.id, downbeats: true }], translate("正在检测节拍…")) },
+          { label: translate("按节拍卡点 V1"), onClick: () => void audioOps([{ op: "cutToBeats", id: clip.id }], translate("正在检测节拍…")) },
+          { label: ids.length > 1 ? t`响度标准化 ${ids.length} 项（-14 LUFS）` : translate("响度标准化（-14 LUFS）"), onClick: () => void audioOps([{ op: "normalizeLoudness", ids: ids.filter(id => doc.value.clips.some(item => item.id === id && (item.kind === "video" || item.kind === "audio"))) }], translate("正在测量响度…")) },
+        ],
+      }] : []),
       ...(clip && clip.kind !== "effect" ? [{ label: translate("在文件夹中显示"), onClick: () => reveal(clip.src) }] : []),
       "sep",
       { label: ids.length > 1 ? t`删除 ${ids.length} 项` : translate("删除"), keys: "Del", danger: true, onClick: () => removeSelected(ids) },
@@ -1242,6 +1596,10 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
         { label: translate("清除入点与出点"), keys: "Alt+X", onClick: () => setRange(noRange) },
       ] : []),
       { label: translate("在播放头处切开所有轨道"), keys: "Shift+S", onClick: splitAll },
+      {
+        label: translate("全部移进安全区"), hint: translate("字幕、贴纸、画中画避开平台界面，字幕再避开同时出现的图形"),
+        submenu: (Object.keys(safePlatforms) as SafePlatform[]).map(platform => ({ label: translate(safePlatforms[platform]), onClick: () => void audioOps([{ op: "safeZone", platform }], translate("正在调整…")) })),
+      },
       ...(clipboard ? [{ label: translate("粘贴"), keys: "Ctrl+V", onClick: paste }] : []),
       { label: translate("从画布挑选素材…"), hint: translate("放入源监视器"), onClick: () => { canvasPickerVisible.value = true; } },
     );
@@ -1381,7 +1739,7 @@ function keydown(event: KeyboardEvent) {
     else control.seek(control.time() + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 1 : frame));
   } else if (key === "k") {
     playing.value = false;
-    rate.value = 1;
+    rate.value = playRate.value;
   } else if (event.key === " ") {
     event.preventDefault();
     togglePlay();
@@ -1392,7 +1750,7 @@ function keydown(event: KeyboardEvent) {
   else if (key === "t") {
     event.preventDefault();
     addText();
-  } else if (key === "m") addMarker();
+  } else if (key === "m") addMarker(playing.value ? Math.max(0, now() - audioLatency()) : now());
   else if (event.key === "ArrowLeft") {
     event.preventDefault();
     seek(now() - (event.shiftKey ? 1 : frame));
@@ -1447,6 +1805,17 @@ defineExpose({ ready, flushSave, cancelSave, agentCall, folders: videoFolders })
 </script>
 
 <style lang="scss">
+.qaList {
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+  p { margin: 0 0 6px; }
+  .qaHead { color: var(--el-text-color-secondary); }
+  .qaIssue { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; }
+  .qaIssue.error span { color: var(--el-color-danger); }
+  .qaIssue.warning span { color: var(--el-color-warning-dark-2); }
+}
+
 .videoPanel {
   display: flex;
   flex-direction: column;
@@ -1494,6 +1863,7 @@ defineExpose({ ready, flushSave, cancelSave, agentCall, folders: videoFolders })
 
       &.done { color: var(--el-color-success); }
       .exportError { overflow: hidden; color: var(--el-color-danger); text-overflow: ellipsis; }
+      .qaBadge { color: var(--el-text-color-secondary); }
       .progressBar { width: 90px; height: 6px; overflow: hidden; border-radius: 3px; background: var(--el-fill-color-darker); }
       .progressBar span { display: block; height: 100%; background: var(--el-color-primary); }
     }
@@ -1580,6 +1950,7 @@ defineExpose({ ready, flushSave, cancelSave, agentCall, folders: videoFolders })
     .total { color: var(--el-text-color-secondary); }
     .rateBadge { margin-left: 6px; color: var(--el-color-warning); }
     .zoomPick { width: 110px; }
+    .ratePick { width: 72px; }
     .guidePick { width: 140px; margin-left: 4px; }
   }
 

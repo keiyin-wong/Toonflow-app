@@ -231,3 +231,4 @@ export function cancelInstall() {
   controller?.abort(new Error("已取消安装"));
   return getProgress();
 }
+export { cancelSeparateJob, getSeparateJob, startSeparate } from "./separate";

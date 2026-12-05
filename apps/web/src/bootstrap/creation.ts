@@ -27,6 +27,10 @@ export async function createCreationApp(session: UserSession): Promise<App<Eleme
   if (session.user?.role !== "user") app.onUnmount(registerAnonymousData());
   app.onUnmount(registerDownloads());
   if (!session.publicWeb) app.onUnmount(watch(multiTenantEnabled, enabled => { if (enabled) window.location.reload(); }));
+  // ACT: 首次启动时把本机订阅（Claude Code 等登录态）里能用的模型自动加成供应商；没有代理或没登录时什么都不做。
+  if (session.user?.role !== "user" && !session.publicWeb && !multiTenantEnabled.value) {
+    void import("@/lib/subProxy").then(({ addSubProxyProvider }) => addSubProxyProvider(true)).catch(error => console.warn("本机订阅检测失败：", error));
+  }
   if (actualPlatform.isLocalDesktop && !session.publicWeb) {
     app.onUnmount(registerDesktopProtocol());
     app.onUnmount(registerDesktopAutoUpdate());

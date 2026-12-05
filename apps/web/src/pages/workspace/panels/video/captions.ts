@@ -2,6 +2,7 @@
 
 import type { VideoShape, VideoText } from "./types";
 import { hasContent } from "./videoModel";
+import { drawTemplate, templateBox, templateState } from "./phoneUi";
 
 const fallbackFonts = `"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif`;
 
@@ -114,8 +115,25 @@ const union = (a: TextBox, b: TextBox): TextBox => {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 };
 
-/** 在画面大小（`width`×`height`）的画布上绘制一个文字项（文字、图形或带字图形），返回覆盖范围。 */
-export function drawText(context: CanvasRenderingContext2D, text: VideoText, width: number, height: number): TextBox {
+/** 字符串前 `count` 个非空白字符所在的前缀。 */
+function litPrefix(line: string, count: number) {
+  let seen = 0;
+  for (let index = 0; index < line.length; index++) {
+    if (/\s/u.test(line[index]!)) continue;
+    if (++seen === count) return line.slice(0, index + 1);
+  }
+  return line;
+}
+
+/**
+ * 在画面大小（`width`×`height`）的画布上绘制一个文字项（文字、图形或带字图形），返回覆盖范围。
+ * `lit`：逐词高亮已念到的字数（不计空白），用 `text.karaoke.color` 重绘这些字。
+ */
+export function drawText(context: CanvasRenderingContext2D, text: VideoText, width: number, height: number, lit = 0, local = 0): TextBox {
+  if (text.template) {
+    drawTemplate(context, text.template, templateState(text.template, local, text.duration), width, height);
+    return templateBox(text.template, width, height);
+  }
   const style = text.style;
   const shapeBox = text.shape ? drawShape(context, text.shape, style.x * width, style.y * height, width, height) : null;
   if (shapeBox && !text.text.trim()) return shapeBox;
@@ -140,8 +158,12 @@ export function drawText(context: CanvasRenderingContext2D, text: VideoText, wid
     context.roundRect(left - pad * 1.4, top - pad, blockWidth + pad * 2.8, blockHeight + pad * 2, size * 0.22);
     context.fill();
   }
+  let before = 0;
   lines.forEach((line, index) => {
     const y = top + lineHeight * (index + 0.5);
+    const count = line.replace(/\s/gu, "").length;
+    const litHere = text.karaoke ? Math.min(count, Math.max(0, lit - before)) : 0;
+    before += count;
     if (style.strokeWidth > 0) {
       context.lineJoin = "round";
       context.lineWidth = (size * style.strokeWidth) / 100;
@@ -156,6 +178,16 @@ export function drawText(context: CanvasRenderingContext2D, text: VideoText, wid
     context.fillStyle = style.color;
     context.fillText(line, anchor, y);
     context.shadowColor = "transparent";
+    if (litHere > 0) {
+      const prefix = litPrefix(line, litHere);
+      const lineWidth = context.measureText(line).width;
+      const x0 = style.align === "left" ? anchor : style.align === "right" ? anchor - lineWidth : anchor - lineWidth / 2;
+      context.save();
+      context.textAlign = "left";
+      context.fillStyle = text.karaoke!.color;
+      context.fillText(prefix, x0, y);
+      context.restore();
+    }
     if (style.decoration && line) {
       const lineWidth = context.measureText(line).width;
       const x0 = style.align === "left" ? anchor : style.align === "right" ? anchor - lineWidth : anchor - lineWidth / 2;
@@ -169,19 +201,26 @@ export function drawText(context: CanvasRenderingContext2D, text: VideoText, wid
 }
 
 /** 导出用：文字单独绘制在透明画面上的 PNG。 */
-export function textPng(text: VideoText, width: number, height: number): Promise<Blob | null> {
+export function textPng(text: VideoText, width: number, height: number, lit = 0, local = 0): Promise<Blob | null> {
   if (!hasContent(text) || text.hidden) return Promise.resolve(null);
   const canvas = Object.assign(document.createElement("canvas"), { width, height });
   const context = canvas.getContext("2d");
   if (!context) return Promise.resolve(null);
-  drawText(context, text, width, height);
+  drawText(context, text, width, height, lit, local);
   return new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+}
+
+/** 导出用：整幅透明 PNG（逐词高亮清单里文字出现前的空白）。 */
+export function blankPng(width: number, height: number): Promise<Blob> {
+  const canvas = Object.assign(document.createElement("canvas"), { width, height });
+  return new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("无法生成透明图"))), "image/png"));
 }
 
 let scratch: CanvasRenderingContext2D | null = null;
 
 /** 文字位置（预览选框与拖动）：在 1×1 画布上绘制以测量。 */
 export function measureText(text: VideoText, width: number, height: number): TextBox {
+  if (text.template) return templateBox(text.template, width, height);
   scratch ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d")!;
   return drawText(scratch, text, width, height);
 }

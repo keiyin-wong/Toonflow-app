@@ -8,7 +8,9 @@
     <div v-if="look.border" class="borderBox" :style="look.border" />
     <div class="mediaBox" :style="look.box">
       <video v-if="isVideo" ref="mainElement" class="boxMedia" :style="look.media" :src="src" preload="auto" playsinline />
-      <img v-else-if="src" class="boxMedia" :style="look.media" :src="src" alt="" draggable="false" />
+      <img v-else-if="src" ref="imageElement" class="boxMedia" :style="look.media" :src="src" alt="" draggable="false" />
+      <lutCanvas v-if="clip.lut" :style="look.media" :source="mainElement ?? imageElement" :src="clip.lut.src" :amount="clip.lut.amount ?? 1" />
+      <div v-if="look.band" class="dipLayer" :style="{ background: look.band }" />
       <div v-if="look.dip" class="dipLayer" :style="look.dip" />
     </div>
   </div>
@@ -19,7 +21,8 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, watch, watchEffect, 
 import type { VideoClip, VideoDoc } from "../types";
 import type { Media } from "../media";
 import { syncElement } from "../media";
-import { cssFilters, revealMask } from "../effects";
+import { cssFilters, revealBand, revealMask } from "../effects";
+import lutCanvas from "./lutCanvas.vue";
 import { maskUrl } from "../masks";
 import { borderPx, boxSize, centreAt, gainAt, isKeyed, kenBurnsAt, maxScale, propAt, revealAt, transitionShift, visibilityAt, type Place } from "../videoModel";
 
@@ -28,6 +31,7 @@ const media = inject<Media>("videoMedia")!;
 const elements = inject<Map<string, HTMLMediaElement>>("previewElements")!;
 const mainElement = ref<HTMLVideoElement>();
 const backElement = ref<HTMLVideoElement>();
+const imageElement = ref<HTMLImageElement>();
 const src = ref("");
 const isVideo = computed(() => props.clip.kind === "video");
 
@@ -96,6 +100,7 @@ const look = computed(() => {
     } as CSSProperties,
     media: kenBurns ? { width: `${100 / kenBurns.w}%`, height: `${100 / kenBurns.h}%`, left: `${(-kenBurns.x / kenBurns.w) * 100}%`, top: `${(-kenBurns.y / kenBurns.h) * 100}%` } as CSSProperties : undefined,
     dip,
+    band: reveal && revealBand(reveal),
   };
 });
 </script>

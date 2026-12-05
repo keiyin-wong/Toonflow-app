@@ -180,9 +180,9 @@ export interface Place {
   start: number;
   end: number;
   /** 进入此片段的转场（磁性轨），时长已按两段片段的长度裁短。 */
-  into?: { kind: VideoTransitionKind; d: number; dir?: VideoDirection };
+  into?: { kind: VideoTransitionKind; d: number; dir?: VideoDirection; color?: string };
   /** 离开此片段进入下一段的转场。 */
-  outOf?: { kind: VideoTransitionKind; d: number; dir?: VideoDirection };
+  outOf?: { kind: VideoTransitionKind; d: number; dir?: VideoDirection; color?: string };
 }
 
 /** 计算每个片段的位置：磁性轨片段首尾相接，转场处两段重叠。 */
@@ -205,8 +205,9 @@ export function placeAll(doc: VideoDoc): Map<string, Place> {
         place.start = cursor - duration;
         place.end = place.start + length;
         const dir = transitionDirected.includes(clip.transition.kind) ? clip.transition.direction ?? "left" : undefined;
-        place.into = { kind: clip.transition.kind, d: duration, ...(dir && { dir }) };
-        previous.place.outOf = { kind: clip.transition.kind, d: duration, ...(dir && { dir }) };
+        const color = clip.transition.kind === "dipColor" ? clip.transition.color ?? dipColorDefault : undefined;
+        place.into = { kind: clip.transition.kind, d: duration, ...(dir && { dir }), ...(color && { color }) };
+        previous.place.outOf = { kind: clip.transition.kind, d: duration, ...(dir && { dir }), ...(color && { color }) };
       }
     }
     places.set(clip.id, place);
@@ -236,7 +237,7 @@ export const isVisual = (clip: VideoClip) => clip.kind !== "audio" && clip.kind 
 /** 片段画面是否绘制：非声音文件且未隐藏（隐藏片段的声音仍会播放）。 */
 export const isDrawn = (clip: VideoClip) => isVisual(clip) && !clip.hidden;
 /** 文字项是否有内容：文字或图形。 */
-export const hasContent = (text: VideoText) => !!text.shape || !!text.text.trim();
+export const hasContent = (text: VideoText) => !!text.template || !!text.shape || !!text.text.trim();
 
 /** 片段画框像素尺寸，取偶数（yuv420 需要）。`scale` 默认为片段固定值。 */
 export function boxSize(doc: VideoDoc, clip: VideoClip, scale = clip.scale ?? 1): { w: number; h: number } {
@@ -442,7 +443,6 @@ export function visibilityAt(clip: VideoClip, place: Place, time: number): { sho
   let dip: { color: string; amount: number } | null = null;
   if (clip.fadeIn && time < place.start + clip.fadeIn) alpha *= clamp((time - place.start) / clip.fadeIn, 0, 1);
   if (clip.fadeOut && time > place.end - clip.fadeOut) alpha *= clamp((place.end - time) / clip.fadeOut, 0, 1);
-  const colorOf = (kind: string) => (kind === "dipWhite" ? "#ffffff" : "#000000");
   if (place.into) {
     const { kind, d } = place.into;
     const style = transitionStyle(kind);
@@ -450,13 +450,13 @@ export function visibilityAt(clip: VideoClip, place: Place, time: number): { sho
     else if (style === "cut" && time < place.start + d / 2) return { shown: false, alpha: 0, dip: null };
     else if (style === "dip") {
       if (time < place.start + d / 2) return { shown: false, alpha: 0, dip: null };
-      dip = { color: colorOf(kind), amount: 1 - clamp((time - place.start - d / 2) / (d / 2), 0, 1) };
+      dip = { color: dipColorOf(place.into), amount: 1 - clamp((time - place.start - d / 2) / (d / 2), 0, 1) };
     }
   }
   if (place.outOf && transitionStyle(place.outOf.kind) === "dip") {
-    const { kind, d } = place.outOf;
+    const { d } = place.outOf;
     const amount = clamp((time - (place.end - d)) / (d / 2), 0, 1);
-    if (amount > 0) dip = { color: colorOf(kind), amount: Math.max(dip?.amount ?? 0, amount) };
+    if (amount > 0) dip = { color: dipColorOf(place.outOf), amount: Math.max(dip?.amount ?? 0, amount) };
   }
   return { shown: true, alpha, dip };
 }
@@ -515,6 +515,22 @@ export function textOffsetAt(text: VideoText, time: number): { dx: number; dy: n
 }
 
 // 模糊擦除：柔和边缘自左向右扫过文字框，边缘之前 textWipeSoft 宽度内显示模糊副本。
+/** 逐词高亮在 `time` 时已念到的字数。 */
+export function karaokeLit(text: VideoText, time: number): number {
+  const local = time - text.start;
+  let lit = 0;
+  for (const mark of text.karaoke?.marks ?? []) if (mark.at <= local + 1e-6) lit = mark.end;
+  return lit;
+}
+
+/** 逐词高亮的各个阶段：[开始, 结束) 时间线秒与高亮字数，含开头未高亮的一段。 */
+export function karaokeStates(text: VideoText): { start: number; end: number; lit: number }[] {
+  const end = text.start + text.duration;
+  const marks = (text.karaoke?.marks ?? []).filter(mark => mark.at > 0 && mark.at < text.duration);
+  const times = [text.start, ...marks.map(mark => text.start + mark.at), end];
+  return times.slice(0, -1).map((start, index) => ({ start, end: times[index + 1]!, lit: karaokeLit(text, start) })).filter(state => state.end - state.start > 1e-3);
+}
+
 export const textWipeSeconds = 0.8;
 export const textWipeSoft = 0.15;
 /** 模糊副本的标准差（画面宽度比例）。 */
@@ -628,7 +644,9 @@ export function splitItems(doc: VideoDoc, ids: string[], at: number): { doc: Vid
       texts.push(text);
       continue;
     }
-    const second = { ...text, id: uid(), start: at, duration: text.start + text.duration - at };
+    const shift = at - text.start;
+    const karaoke = text.karaoke && { ...text.karaoke, marks: text.karaoke.marks.map(mark => ({ ...mark, at: Math.max(0, mark.at - shift) })) };
+    const second = { ...text, id: uid(), start: at, duration: text.start + text.duration - at, ...(karaoke && { karaoke }) };
     texts.push({ ...text, duration: at - text.start }, second);
     made[text.id] = second.id;
   }
@@ -850,23 +868,36 @@ export function spinAt(effect: VideoEffect, place: Place, time: number, doc: Pic
 // reveal：移动边缘揭开新片段（擦除、圆形）。move：新片段移入（推、滑、甩镜，推与甩镜同时移出旧片段）。
 // 部分转场还会在磁性轨上叠加特效，预览与导出都按特效片段处理。
 
-export const transitionKinds: VideoTransitionKind[] = ["dissolve", "dipBlack", "dipWhite", "flash", "leak", "blink", "whip", "push", "slide", "wipe", "circle", "zoom", "spin", "glitch"];
+export const transitionKinds: VideoTransitionKind[] = [
+  "dissolve", "dipBlack", "dipWhite", "dipColor", "lumaBlend", "flash", "leak", "blink", "burn", "rackFocus", "whip", "push", "slide",
+  "wipe", "softWipe", "lineWipe", "circle", "pageCurl", "zoom", "windup", "radialBlur", "impact", "spin", "glitch",
+];
 export const transitionNames: Record<VideoTransitionKind, string> = {
   dissolve: "交叉叠化", dipBlack: "闪黑", dipWhite: "闪白", flash: "闪光（回忆）", leak: "漏光", blink: "眨眼（醒来）",
   whip: "甩镜", push: "推入", slide: "滑入", wipe: "擦除", circle: "圆形展开", zoom: "缩放", spin: "旋转", glitch: "故障",
+  lumaBlend: "叠加", softWipe: "柔化擦除", lineWipe: "白色划线", pageCurl: "翻页", rackFocus: "焦点", burn: "光溶",
+  impact: "冲击抖动", windup: "推进", radialBlur: "径向模糊", dipColor: "闪色",
 };
 /** 新转场的时长。 */
 export const transitionSeconds: Record<VideoTransitionKind, number> = {
   dissolve: 0.5, dipBlack: 0.6, dipWhite: 0.6, flash: 0.6, leak: 1, blink: 1, whip: 0.35, push: 0.5, slide: 0.5, wipe: 0.6, circle: 0.7, zoom: 0.5, spin: 0.6, glitch: 0.5,
+  lumaBlend: 0.8, softWipe: 0.8, lineWipe: 0.6, pageCurl: 0.9, rackFocus: 0.9, burn: 1.2, impact: 0.5, windup: 0.6, radialBlur: 0.6, dipColor: 0.6,
 };
 /** 有方向的转场。 */
-export const transitionDirected: VideoTransitionKind[] = ["whip", "push", "slide", "wipe"];
+export const transitionDirected: VideoTransitionKind[] = ["whip", "push", "slide", "wipe", "softWipe", "lineWipe"];
+/** 闪色转场的默认颜色（暖橙）。 */
+export const dipColorDefault = "#f26124";
+/** 闪色类转场的颜色。 */
+export const dipColorOf = (edge: { kind: VideoTransitionKind; color?: string }) =>
+  edge.kind === "dipWhite" ? "#ffffff" : edge.kind === "dipColor" ? edge.color ?? dipColorDefault : "#000000";
 export const directions: VideoDirection[] = ["left", "right", "up", "down"];
 
 export type TransitionStyle = "fade" | "dip" | "cut" | "reveal" | "move";
 const transitionStyles: Record<VideoTransitionKind, TransitionStyle> = {
   dissolve: "fade", leak: "fade", dipBlack: "dip", dipWhite: "dip", flash: "cut", zoom: "cut", spin: "cut", glitch: "cut", blink: "cut",
   wipe: "reveal", circle: "reveal", push: "move", slide: "move", whip: "move",
+  lumaBlend: "fade", rackFocus: "fade", burn: "fade", radialBlur: "fade", dipColor: "dip", impact: "cut", windup: "cut",
+  softWipe: "reveal", lineWipe: "reveal", pageCurl: "reveal",
 };
 export const transitionStyle = (kind: VideoTransitionKind): TransitionStyle => transitionStyles[kind] ?? "fade";
 
@@ -878,7 +909,8 @@ export function cleanTransition(raw: unknown): VideoClip["transition"] | undefin
   const duration = num(value.duration, transitionSeconds[kind]);
   if (duration <= 0) return undefined;
   const direction = directions.includes(value.direction as VideoDirection) ? (value.direction as VideoDirection) : "left";
-  return { kind, duration, ...(transitionDirected.includes(kind) && { direction }) };
+  const color = kind === "dipColor" && typeof value.color === "string" && /^#[0-9a-f]{6}$/i.test(value.color) ? value.color : undefined;
+  return { kind, duration, ...(transitionDirected.includes(kind) && { direction }), ...(color && { color }) };
 }
 
 /** Smoothstep：慢—快—慢，导出写作 k*k*(3-2*k)。 */
@@ -907,24 +939,43 @@ export function transitionShift(place: Place, time: number): { dx: number; dy: n
 // 揭开：柔边宽度，擦除为画框宽高比例，圆形为画框短边比例。
 export const wipeFeather = 0.08;
 export const circleFeather = 0.05;
-export type Reveal = { kind: "wipe"; dir: VideoDirection; e: number } | { kind: "circle"; e: number };
+/** 擦除方向；diagonal 为翻页，从右下角揭向左上角。 */
+export type WipeDir = VideoDirection | "diagonal";
+/**
+ * 擦除类转场的柔边 `f` 与边缘色带（`band` 为宽度，色带在尚未揭开的一侧、由新片段画出，用于白色划线与翻页的纸背）。
+ * 边缘位置 E = e × (1 + f + band) − band：e 为 0 时色带在画外，为 1 时完全揭开。
+ */
+export const wipeLooks: Partial<Record<VideoTransitionKind, { f: number; band?: number; color?: string }>> = {
+  wipe: { f: wipeFeather }, softWipe: { f: 0.4 }, lineWipe: { f: 0.002, band: 0.006, color: "#ffffff" }, pageCurl: { f: 0.004, band: 0.07, color: "#f1ebdf" },
+};
+export type Reveal =
+  | { kind: "wipe"; dir: WipeDir; e: number; f: number; band: number; color?: string }
+  | { kind: "circle"; e: number };
 
 /** `time` 时进入片段的揭开转场（e 为缓动后的进度），没有时为 null。 */
 export function revealAt(place: Place, time: number): Reveal | null {
   if (!place.into || transitionStyle(place.into.kind) !== "reveal" || time >= place.start + place.into.d) return null;
   const e = smooth(clamp((time - place.start) / place.into.d, 0, 1));
-  return place.into.kind === "circle" ? { kind: "circle", e } : { kind: "wipe", dir: place.into.dir ?? "left", e };
+  if (place.into.kind === "circle") return { kind: "circle", e };
+  const look = wipeLooks[place.into.kind] ?? { f: wipeFeather };
+  const dir: WipeDir = place.into.kind === "pageCurl" ? "diagonal" : place.into.dir ?? "left";
+  return { kind: "wipe", dir, e, f: look.f, band: look.band ?? 0, ...(look.color && { color: look.color }) };
 }
 
-/** 画框内某点显示多少（u、v 为比例，w、h 为画框像素）。擦除边缘沿 `dir` 方向移动，圆形从中心扩大。 */
+/** 擦除的边缘位置（沿擦除方向的比例）。 */
+export const wipeEdge = (reveal: Extract<Reveal, { kind: "wipe" }>) => reveal.e * (1 + reveal.f + reveal.band) - reveal.band;
+
+/** 画框内某点显示多少（u、v 为比例，w、h 为画框像素）。擦除边缘沿 `dir` 方向移动，圆形从中心扩大；色带内为 1。 */
 export function revealAlpha(reveal: Reveal, u: number, v: number, w: number, h: number): number {
   if (reveal.kind === "circle") {
     const feather = circleFeather * Math.min(w, h);
     const radius = reveal.e * (Math.hypot(w, h) / 2 + feather);
     return clamp((radius - Math.hypot((u - 0.5) * w, (v - 0.5) * h)) / feather, 0, 1);
   }
-  const along = reveal.dir === "right" ? u : reveal.dir === "left" ? 1 - u : reveal.dir === "down" ? v : 1 - v;
-  return clamp((reveal.e * (1 + wipeFeather) - along) / wipeFeather, 0, 1);
+  const along = reveal.dir === "right" ? u : reveal.dir === "left" ? 1 - u : reveal.dir === "down" ? v : reveal.dir === "up" ? 1 - v : 1 - (u + v) / 2;
+  const edge = wipeEdge(reveal);
+  if (reveal.band && along > edge && along < edge + reveal.band) return 1;
+  return clamp((edge - along) / reveal.f, 0, 1);
 }
 
 /** 磁性轨转场附带的特效（不存储的特效片段）及其位置；部分转场的模糊以调整图层的 `blur` 表示（画面宽度比例）。 */
@@ -957,6 +1008,26 @@ export function transitionEffects(doc: VideoDoc, places = placeAll(doc)): { c: V
       add(start, start + d, { kind, amount: 1 });
       add(middle - 0.2 * d, middle + 0.2 * d, null, 0.008);
     } else if (kind === "glitch") add(start, start + d, { kind: "glitch", amount: 0.8, steady: true });
+    // 叠加：中点提亮；焦点：中段失焦；光溶：暖橙光边；径向模糊：推近并模糊。
+    else if (kind === "lumaBlend") flash(middle, d, "#ffffff", 0.55);
+    else if (kind === "rackFocus") add(start + 0.1 * d, start + 0.9 * d, null, 0.012);
+    else if (kind === "burn") {
+      add(start, start + d, { kind: "lightLeak", amount: 1, color: "#ff8c2e" });
+      flash(middle, 0.6 * d, "#ff8c2e", 0.35);
+    } else if (kind === "radialBlur") {
+      add(start, start + d, { kind: "zoom", amount: 0.4 });
+      add(middle - 0.35 * d, middle + 0.35 * d, null, 0.014);
+    } else if (kind === "impact") {
+      // 冲击抖动：中点硬切，切点放大一下、强烈抖动、闪白并通道分离。
+      add(middle - 0.1 * d, middle + 0.5 * d, { kind: "shake", amount: 1 });
+      add(middle - 0.1 * d, middle + 0.3 * d, { kind: "zoom", amount: 0.3 });
+      flash(middle, 0.3 * d, "#ffffff", 0.45);
+      add(middle - 0.05 * d, middle + 0.2 * d, { kind: "glitch", amount: 0.5, steady: true });
+    } else if (kind === "windup") {
+      // 推进：快速推近切换，伴随运动模糊。
+      add(start, start + d, { kind: "zoom", amount: 1.4 });
+      add(middle - 0.15 * d, middle + 0.2 * d, null, 0.012);
+    }
   }
   return effects;
 }

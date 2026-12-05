@@ -2,17 +2,17 @@
 // 画面先铺背景色，再从后到前把每个可见片段按位置与时间叠加（overlay + enable），最后叠加文字。文字、蒙版、裁切与不透明度不由 FFmpeg 绘制，
 // 由浏览器用绘制预览的同一代码生成 PNG，保证两者一致。位置与可见度来自 videoModel.ts 中与预览相同的函数。
 
-import type { VideoBlend, VideoClip, VideoDoc, VideoExportOptions, VideoKeyframe, VideoText, VideoTextMotion } from "./types";
+import type { VideoBlend, VideoClip, VideoDoc, VideoExportOptions, VideoKeyframe, VideoText, VideoTextMotion, VideoTransitionKind } from "./types";
 import {
   boxSize, clipLength, dirBlurMax, docLength, flashRise, fxGrid, glitchJolt, glitchJoltHz, glitchOn, glitchSplit, glitchWaves, grainMax, isKeyed, leakBlobs,
   maxScale, motionDistance, motionSeconds, needsMask, oldFilmLook, placeAll, shakeMax, shakeWaves, textTracksBackToFront, vignetteInner, vignetteMax, videoTracksBackToFront, type Place,
-  borderPx, circleFeather, directionVector, spinMax, textWipeBlur, textWipeSoft, transitionEffects, transitionStyle, wipeFeather, zoomMax,
+  borderPx, circleFeather, dipColorOf, directionVector, spinMax, textWipeBlur, textWipeSoft, transitionEffects, transitionStyle, wipeFeather, wipeLooks, zoomMax,
 } from "./videoModel";
 
 /** 秒数与小数按 FFmpeg 读取的格式输出。 */
 const n = (value: number) => (Math.round(value * 1000) / 1000).toString();
 const audioFormat = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo";
-const dipColor = (kind: string) => (kind === "dipWhite" ? "white" : "black");
+const dipColor = (edge: { kind: VideoTransitionKind; color?: string }) => `0x${dipColorOf(edge).slice(1)}`;
 /** 混合模式对应的 FFmpeg blend 名称（第一输入为下层，第二输入为片段），以及该模式下不改变画面的中性色。 */
 const blendFilters: Partial<Record<VideoBlend, [string, string]>> = {
   multiply: ["multiply", "white"], darken: ["darken", "white"], "color-burn": ["burn", "white"],
@@ -47,22 +47,39 @@ function shiftExpr(place: Place, v = "t"): { x: string; y: string } {
   return { x: xs.join("+") || "0", y: ys.join("+") || "0" };
 }
 
-/** revealAlpha 的 geq 表达式（X、Y、W、H、T），没有揭开转场时为 null。 */
-function revealExpr(place: Place): string | null {
+/** revealAlpha 的 geq 表达式（X、Y、W、H、T）：透明度，以及擦除边缘色带的条件与颜色；没有揭开转场时为 null。 */
+interface RevealExpr { alpha: string; band?: { inside: string; color: string } }
+function revealExpr(place: Place): RevealExpr | null {
   if (!place.into || transitionStyle(place.into.kind) !== "reveal") return null;
   const e = smoothExpr(`clip((T-${n(place.start)})/${n(place.into.d)},0,1)`);
   if (place.into.kind === "circle") {
     const feather = `(${n(circleFeather)}*min(W,H))`;
-    return `clip((${e}*(hypot(W,H)/2+${feather})-hypot(X+0.5-W/2,Y+0.5-H/2))/${feather},0,1)`;
+    return { alpha: `clip((${e}*(hypot(W,H)/2+${feather})-hypot(X+0.5-W/2,Y+0.5-H/2))/${feather},0,1)` };
   }
-  const dir = place.into.dir ?? "left";
-  const along = dir === "right" ? "(X+0.5)/W" : dir === "left" ? "(1-(X+0.5)/W)" : dir === "down" ? "(Y+0.5)/H" : "(1-(Y+0.5)/H)";
-  return `clip((${e}*${n(1 + wipeFeather)}-${along})/${n(wipeFeather)},0,1)`;
+  const look = wipeLooks[place.into.kind] ?? { f: wipeFeather };
+  const band = look.band ?? 0;
+  const dir = place.into.kind === "pageCurl" ? "diagonal" : place.into.dir ?? "left";
+  const along = dir === "right" ? "(X+0.5)/W" : dir === "left" ? "(1-(X+0.5)/W)" : dir === "down" ? "(Y+0.5)/H" : dir === "up" ? "(1-(Y+0.5)/H)" : "(1-((X+0.5)/W+(Y+0.5)/H)/2)";
+  const edge = `(${e}*${n(1 + look.f + band)}-${n(band)})`;
+  const soft = `clip((${edge}-${along})/${n(look.f)},0,1)`;
+  if (!band || !look.color) return { alpha: soft };
+  const inside = `gt(${along},${edge})*lt(${along},${edge}+${n(band)})`;
+  return { alpha: `if(${inside},1,${soft})`, band: { inside, color: look.color } };
 }
 
-/** 转场期间把揭开效果应用到画面透明度。 */
-const revealFilter = (place: Place, expr: string) =>
-  `geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*${expr}':enable='between(t,${n(place.start)},${n(place.start + place.into!.d)})'`;
+/** BT.601 有限范围的 Y、Cb、Cr（FFmpeg yuv420p 默认）。 */
+function yuvOf(hex: string): [number, number, number] {
+  const [r, g, b] = rgbOf(hex).map(value => value / 255) as [number, number, number];
+  return [16 + 65.481 * r + 128.553 * g + 24.966 * b, 128 - 37.797 * r - 74.203 * g + 112 * b, 128 + 112 * r - 93.786 * g - 18.214 * b].map(Math.round) as [number, number, number];
+}
+
+/** 转场期间把揭开效果应用到画面透明度；`paint` 时在色带内画上色带颜色。 */
+function revealFilter(place: Place, expr: RevealExpr, paint = true) {
+  const band = paint ? expr.band : undefined;
+  const [y, cb, cr] = band ? yuvOf(band.color) : [0, 0, 0];
+  const plane = (name: string, value: number) => (band ? `if(${band.inside},${value},${name}(X,Y))` : `${name}(X,Y)`);
+  return `geq=lum='${plane("lum", y)}':cb='${plane("cb", cb)}':cr='${plane("cr", cr)}':a='alpha(X,Y)*${expr.alpha}':enable='between(t,${n(place.start)},${n(place.start + place.into!.d)})'`;
+}
 
 /** 旧版 atempo 每级只支持 0.5–2，超出时串联。 */
 function atempo(speed: number): string[] {
@@ -109,8 +126,8 @@ function colorMatrix(clip: VideoClip): Matrix | null {
 }
 
 /** 亮度、对比度、饱和度，然后是色相 / 棕褐 / 灰度，与预览 CSS filter 顺序一致。 */
-function colorFilters(clip: VideoClip): string[] {
-  const filters: string[] = [];
+function colorFilters(clip: VideoClip, lut?: string): string[] {
+  const filters: string[] = lut ? [`format=rgb24,lut3d=file='${lut}':interp=tetrahedral`] : [];
   const brightness = clip.brightness ?? 1;
   const contrast = clip.contrast ?? 1;
   const saturation = clip.saturation ?? 1;
@@ -169,8 +186,8 @@ function pictureFades(clip: VideoClip, place: Place): string[] {
   if (clip.fadeOut) filters.push(`fade=t=out:st=${n(place.end - clip.fadeOut)}:d=${n(clip.fadeOut)}:alpha=1`);
   const into = place.into && transitionStyle(place.into.kind);
   if (into === "fade") filters.push(`fade=t=in:st=${n(place.start)}:d=${n(place.into!.d)}:alpha=1`);
-  else if (into === "dip") filters.push(`fade=t=in:st=${n(place.start + place.into!.d / 2)}:d=${n(place.into!.d / 2)}:color=${dipColor(place.into!.kind)}`);
-  if (place.outOf && transitionStyle(place.outOf.kind) === "dip") filters.push(`fade=t=out:st=${n(place.end - place.outOf.d)}:d=${n(place.outOf.d / 2)}:color=${dipColor(place.outOf.kind)}`);
+  else if (into === "dip") filters.push(`fade=t=in:st=${n(place.start + place.into!.d / 2)}:d=${n(place.into!.d / 2)}:color=${dipColor(place.into!)}`);
+  if (place.outOf && transitionStyle(place.outOf.kind) === "dip") filters.push(`fade=t=out:st=${n(place.end - place.outOf.d)}:d=${n(place.outOf.d / 2)}:color=${dipColor(place.outOf)}`);
   return filters;
 }
 
@@ -186,7 +203,15 @@ function soundFades(clip: VideoClip, place: Place): string[] {
 }
 
 /** 导出读取的已写入工作区的 PNG：片段蒙版与文字图（工作区相对路径），以及模糊擦除需要的文字范围。 */
-export interface AssetFiles { masks: Record<string, string>; texts: Record<string, string>; boxes: Record<string, { x: number; y: number; w: number; h: number }> }
+export interface AssetFiles {
+  masks: Record<string, string>;
+  texts: Record<string, string>;
+  boxes: Record<string, { x: number; y: number; w: number; h: number }>;
+  /** 逐词高亮的文字：FFmpeg concat 清单，从 0 秒起依次是空白与各高亮阶段的 PNG。 */
+  karaoke?: Record<string, string>;
+  /** 片段的 3D LUT（已按强度混合的 .cube）。 */
+  luts?: Record<string, string>;
+}
 
 /** 一个输入：工作区相对路径与放在 `-i` 之前的选项。 */
 export interface PlanInput { path: string; options: string[] }
@@ -265,10 +290,10 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
       const enable = `between(t,${n(visibleFrom)},${n(place.end)})`;
       const timing = `setpts=(PTS-STARTPTS)/${n(speed)}+${n(place.start)}/TB,fps=${fps}`;
       const fades = pictureFades(clip, place);
-      const pre = [timing, ...colorFilters(clip)].join(",");
+      const pre = [timing, ...colorFilters(clip, assets.luts?.[clip.id])].join(",");
       if (clip.fit === "blur") {
         graph.push(`[${input}:v]${pre},split[${id}m][${id}b]`);
-        graph.push(`[${id}b]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=40:2,colorchannelmixer=rr=0.75:gg=0.75:bb=0.75,format=yuva420p${reveal ? "," + revealFilter(place, reveal) : ""}${fades.length ? "," + fades.join(",") : ""}[${id}bg]`);
+        graph.push(`[${id}b]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=40:2,colorchannelmixer=rr=0.75:gg=0.75:bb=0.75,format=yuva420p${reveal ? "," + revealFilter(place, reveal, false) : ""}${fades.length ? "," + fades.join(",") : ""}[${id}bg]`);
         overlay(`${id}bg`, `W*(${shift.x})`, `H*(${shift.y})`, enable);
       } else graph.push(`[${input}:v]${pre}[${id}m]`);
 
@@ -346,9 +371,10 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     for (const text of doc.texts.filter(item => item.track === track.id)) {
       const file = assets.texts[text.id];
       if (!file || text.start >= total) continue;
-      const input = addInput(file, ["-loop", "1", "-framerate", String(fps), "-t", n(total)]);
+      const list = assets.karaoke?.[text.id];
+      const input = list ? addInput(list, ["-f", "concat", "-safe", "0"]) : addInput(file, ["-loop", "1", "-framerate", String(fps), "-t", n(total)]);
       const fades = [text.fadeIn && `fade=t=in:st=${n(text.start)}:d=${n(text.fadeIn)}:alpha=1`, text.fadeOut && `fade=t=out:st=${n(text.start + text.duration - text.fadeOut)}:d=${n(text.fadeOut)}:alpha=1`].filter(Boolean);
-      graph.push(`[${input}:v]format=yuva420p${fades.length ? "," + fades.join(",") : ""}[t${input}]`);
+      graph.push(`[${input}:v]${list ? `fps=${fps},` : ""}format=yuva420p${fades.length ? "," + fades.join(",") : ""}[t${input}]`);
       const motion = textMotion(text);
       const shown = `between(t,${n(text.start)},${n(text.start + text.duration)})`;
       const box = assets.boxes[text.id];
@@ -375,7 +401,8 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     // 所有声音混合在一段成片时长的静音之上。
     graph.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${n(total)}[silence]`);
     sounds.forEach((chain, index) => graph.push(`${chain}[s${index}]`));
-    graph.push(`[silence]${sounds.map((_, index) => `[s${index}]`).join("")}amix=inputs=${sounds.length + 1}:duration=first:normalize=0${ranged ? `,atrim=start=${n(a)}:end=${n(b)},asetpts=PTS-STARTPTS` : ""}[mix]`);
+    // 总线限幅到约 −2 dBFS（不自动增益、补偿延迟）：响度统一或叠放多轨后峰值会冲过 0 dB，平台转码时削波爆音。
+    graph.push(`[silence]${sounds.map((_, index) => `[s${index}]`).join("")}amix=inputs=${sounds.length + 1}:duration=first:normalize=0,alimiter=limit=0.8:attack=2:release=60:level=0:latency=1${ranged ? `,atrim=start=${n(a)}:end=${n(b)},asetpts=PTS-STARTPTS` : ""}[mix]`);
   }
   if (pictures) {
     const tail: string[] = [];

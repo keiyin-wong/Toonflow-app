@@ -8,12 +8,16 @@
           <el-radio value="gif">GIF 动图</el-radio>
           <el-radio value="mp3">仅 MP3 声音</el-radio>
           <el-radio value="wav">仅 WAV 声音</el-radio>
+          <el-radio v-if="!only" value="fcpxml">FCPXML 工程</el-radio>
+          <el-radio v-if="!only" value="jianying">剪映草稿</el-radio>
         </el-radio-group>
+        <p v-if="format === 'jianying'" class="exportHint">生成剪映专业版 / CapCut 草稿并放进本机的草稿目录，重新打开剪映即可继续精剪。写入视频、图片、音频片段（入出点、变速、音量、位置、缩放、旋转、不透明度）与文字；转场、特效、蒙版、关键帧与调色需在剪映里补。素材按工作区里的原路径引用，不要移动它们。</p>
+        <p v-if="format === 'fcpxml'" class="exportHint">导出时间线结构（素材、入出点、轨道位置、变速、音量），在 Final Cut Pro 或 DaVinci Resolve 中导入后继续剪辑；文字、特效、转场与调色不包含在内。</p>
       </el-form-item>
       <el-form-item v-if="format === 'mp4' || format === 'gif'" label="绘制的画面">
         <el-checkbox v-for="track in pictureTracks" :key="track.id" v-model="shown[track.id]">{{ track.name }}{{ track.hidden ? translate("（时间线上已隐藏）") : "" }}</el-checkbox>
       </el-form-item>
-      <el-form-item v-if="format !== 'gif'" label="混入的声音">
+      <el-form-item v-if="format !== 'gif' && format !== 'fcpxml' && format !== 'jianying'" label="混入的声音">
         <el-checkbox v-for="track in soundTracks" :key="track.id" v-model="heard[track.id]">{{ track.name }}{{ track.muted ? translate("（时间线上已静音）") : "" }}</el-checkbox>
       </el-form-item>
       <el-form-item v-if="format === 'mp4'" label="画质">
@@ -28,7 +32,7 @@
           <el-radio v-for="option in scaleOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio>
         </el-radio-group>
       </el-form-item>
-      <el-form-item label="范围">
+      <el-form-item v-if="format !== 'fcpxml' && format !== 'jianying'" label="范围">
         <el-radio-group v-model="part">
           <el-radio v-if="clipRange" value="clip">此片段 · {{ timecode(clipRange.start, doc.fps) }} – {{ timecode(clipRange.end, doc.fps) }}</el-radio>
           <el-radio value="all">整个视频 · {{ timecode(length, doc.fps) }}</el-radio>
@@ -69,7 +73,7 @@ const title = computed(() => (props.only ? t`导出 ${props.only.name}${props.cl
 const soundTracks = computed(() => props.doc.tracks.filter(track => track.kind === "video" || track.kind === "audio"));
 const pictureTracks = computed(() => props.doc.tracks.filter(track => track.kind === "video" || track.kind === "text"));
 const ticked = (track: VideoTrack) => !props.only || track.id === props.only.id;
-const format = ref<NonNullable<VideoExportOptions["format"]>>(props.only ? (props.only.kind === "audio" ? "wav" : "mp4") : (["mp4", "gif", "mp3", "wav"].includes(last.format ?? "") ? last.format as NonNullable<VideoExportOptions["format"]> : "mp4"));
+const format = ref<NonNullable<VideoExportOptions["format"]>>(props.only ? (props.only.kind === "audio" ? "wav" : "mp4") : (["mp4", "gif", "mp3", "wav", "fcpxml", "jianying"].includes(last.format ?? "") ? last.format as NonNullable<VideoExportOptions["format"]> : "mp4"));
 const quality = ref<NonNullable<VideoExportOptions["quality"]>>(["high", "medium", "small"].includes(last.quality ?? "") ? last.quality as NonNullable<VideoExportOptions["quality"]> : "high");
 const scale = ref(["1", "0.75", "0.5", "0.25"].includes(last.scale ?? "") ? last.scale : "1");
 const part = ref(props.clipRange ? "clip" : props.programRange && last.part === "inout" ? "inout" : "all");

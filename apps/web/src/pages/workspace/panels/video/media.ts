@@ -4,10 +4,22 @@
 import axios from "axios";
 import { createBrowserFfmpeg, type BrowserFfmpegCommand, type BrowserFfmpegFactory, type FfprobeData } from "@toonflow/ffmpeg/browser";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { measureText, textPng } from "./captions";
+import { blankPng, measureText, textPng } from "./captions";
+import { karaokeStates } from "./videoModel";
+import { preloadTemplate, templateRuns } from "./phoneUi";
+import type { GrayFrames } from "./reframe";
+import type { RgbFrames } from "./colorMatch";
+import { cubeText, loadLut, mixLut } from "./lut";
+import { docToJianying, type SourceInfo } from "./jianying";
+import { separateFile } from "./separation";
+import { qaAudioFilter, qaReport, qaVideoFilter, type QaReport } from "./exportQa";
 import { maskPng } from "./masks";
 import { exportPlan, type AssetFiles, type PlanOptions } from "./exportPlan";
 import type { VideoClip, VideoDoc, VideoStrip } from "./types";
+import type { Samples, Span } from "./audioAnalysis";
+import { normalizeScenes, parseSceneScores, sceneThreshold, type SceneChange, type SceneOptions } from "./scenes";
+import { transcribeFile, whisperLanguage, whisperModel } from "./whisper";
+import type { Word } from "./transcript";
 import { fileName, imageSeconds, isVisual, mediaKind, needsMask, uid } from "./timeline";
 
 export interface Probe { duration: number | null; width: number | null; height: number | null; video: boolean; audio: boolean }
@@ -293,6 +305,76 @@ export function createMedia(directory: string) {
     return job;
   }
 
+  /** 整个文件的单声道 PCM（`rate` 采样率），供静音、节拍与响度分析；不缓存，用完即释放。 */
+  async function samplesOf(path: string, rate = 22050): Promise<Samples> {
+    const info = await probe(path);
+    if (!info.audio) throw new Error(`${fileName(path)} 没有声音`);
+    const output = `${videoFolders.work}/cache/samples-${pathKey(path)}.pcm`;
+    await ensureDirectory(`${videoFolders.work}/cache`);
+    const factory = await ffmpeg();
+    await workLimit(() => run(factory(path).noVideo().audioChannels(1).audioFrequency(rate).format("s16le"), output));
+    const pcm = new Int16Array(await files.read(output));
+    const data = new Float32Array(pcm.length);
+    for (let index = 0; index < pcm.length; index++) data[index] = pcm[index]! / 32768;
+    return { rate, data };
+  }
+
+  /**
+   * 镜头切换：低分辨率、自适应低帧率（最多 12 帧/秒、全片约 3.6 万帧）解码一次，FFmpeg 输出超过阈值的帧及其 scene 分数。
+   * 返回去抖后的切换点（源文件秒）。
+   */
+  async function scenesOf(path: string, options: SceneOptions = {}, signal?: AbortSignal): Promise<SceneChange[]> {
+    const info = await probe(path);
+    if (!info.video || !info.duration) throw new Error(`${fileName(path)} 不是视频`);
+    const rate = Math.max(1, Math.min(12, Math.floor(36000 / info.duration)));
+    const key = pathKey(path);
+    const report = `${videoFolders.work}/cache/scenes-${key}.txt`;
+    await ensureDirectory(`${videoFolders.work}/cache`);
+    // 文件不存在时 FFmpeg 不会写入（没有切换），先写空内容，避免读到上次的结果。
+    await files.write(report, "");
+    const factory = await ffmpeg();
+    const filter = `fps=${rate},scale=160:-2:flags=fast_bilinear,select='gt(scene,${sceneThreshold(options.threshold)})',metadata=print:file=${report}`;
+    await workLimit(() => run(factory(path).noAudio().videoFilters(filter).format("null"), `${videoFolders.work}/cache/scenes-${key}.null`, signal));
+    return normalizeScenes(parseSceneScores(await files.readText(report)), info.duration, options);
+  }
+
+  /** 源文件 [from, to) 秒的低分辨率灰度帧（宽 64 像素，最多约 600 帧），供自动换画幅分析。 */
+  async function framesOf(path: string, from: number, to: number, signal?: AbortSignal): Promise<GrayFrames> {
+    const info = await probe(path);
+    if (!info.video || !info.width || !info.height) throw new Error(`${fileName(path)} 不是视频`);
+    const length = Math.max(0.1, to - from);
+    const rate = Math.max(0.5, Math.min(4, 600 / length));
+    const w = 64;
+    const h = Math.max(2, Math.round((w * info.height) / info.width / 2) * 2);
+    const output = `${videoFolders.work}/cache/frames-${pathKey(path)}.gray`;
+    await ensureDirectory(`${videoFolders.work}/cache`);
+    const factory = await ffmpeg();
+    const command = factory(path).seekInput(from).duration(length).noAudio().videoFilters(`fps=${rate},scale=${w}:${h}:flags=area,format=gray`).format("rawvideo").outputOptions("-pix_fmt", "gray");
+    await workLimit(() => run(command, output, signal));
+    const data = new Uint8Array(await files.read(output));
+    const count = Math.floor(data.length / (w * h));
+    return { w, h, times: Array.from({ length: count }, (_, index) => from + index / rate), data: data.subarray(0, count * w * h) };
+  }
+
+  /** 源文件 [from, to) 秒内均匀取 8 帧 48 像素宽的 RGB 小图，供色彩检查与自动调色。 */
+  async function colorFramesOf(path: string, from: number, to: number, signal?: AbortSignal): Promise<RgbFrames> {
+    const info = await probe(path);
+    if (!info.width || !info.height) throw new Error(`${fileName(path)} 没有画面`);
+    const w = 48;
+    const h = Math.max(2, Math.round((w * info.height) / info.width / 2) * 2);
+    const output = `${videoFolders.work}/cache/colors-${pathKey(path)}.rgb`;
+    await ensureDirectory(`${videoFolders.work}/cache`);
+    const factory = await ffmpeg();
+    const length = Math.max(0.1, to - from);
+    const command = mediaKind(path) === "image"
+      ? factory(path).noAudio().frames(1).videoFilters(`scale=${w}:${h}:flags=area,format=rgb24`)
+      : factory(path).seekInput(from).duration(length).noAudio().videoFilters(`fps=${8 / length},scale=${w}:${h}:flags=area,format=rgb24`).frames(8);
+    await workLimit(() => run(command.format("rawvideo").outputOptions("-pix_fmt", "rgb24"), output, signal));
+    const data = new Uint8Array(await files.read(output));
+    const count = Math.floor(data.length / (w * h * 3));
+    return { w, h, count, data: data.subarray(0, count * w * h * 3) };
+  }
+
   /** 视频均匀抽帧并横向拼成一张 JPEG（最多 120 帧），用于片段胶片条。 */
   function stripOf(path: string) {
     let job = strips.get(path);
@@ -388,14 +470,73 @@ export function createMedia(directory: string) {
     await ensureDirectory(folder);
     const assets: AssetFiles = { masks: {}, texts: {}, boxes: {} };
     let index = 0;
+    const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+    const blank = `${folder}/blank.png`;
+    let blankWritten = false;
+    const writeBlank = async () => {
+      if (!blankWritten) await files.write(blank, await blankPng(full.width, full.height));
+      blankWritten = true;
+    };
     for (const text of full.texts) {
       signal?.throwIfAborted();
+      if (text.template && !text.hidden) {
+        // 手机界面模板：状态相同的帧共用一张 PNG，按 concat 清单拼成透明画面流。
+        await preloadTemplate(text.template);
+        const runs = templateRuns(text.template, text.duration, full.fps);
+        await writeBlank();
+        const entries = text.start > 0 ? [`file '${name(blank)}'`, `duration ${text.start.toFixed(4)}`] : [];
+        const drawn = new Map<string, string>();
+        for (const run of runs) {
+          signal?.throwIfAborted();
+          let path = drawn.get(run.key);
+          if (!path) {
+            const image = await textPng(text, full.width, full.height, 0, run.start);
+            if (!image) continue;
+            path = `${folder}/text-${index++}.png`;
+            await files.write(path, image);
+            drawn.set(run.key, path);
+          }
+          entries.push(`file '${name(path)}'`, `duration ${(run.end - run.start).toFixed(4)}`);
+        }
+        entries.push(`file '${name(blank)}'`, "duration 1", `file '${name(blank)}'`);
+        const list = `${folder}/sequence-${index++}.txt`;
+        await files.write(list, entries.join("\n"));
+        assets.texts[text.id] = drawn.values().next().value ?? blank;
+        (assets.karaoke ??= {})[text.id] = list;
+        continue;
+      }
       const png = await textPng(text, full.width, full.height);
       if (!png) continue;
       const path = `${folder}/text-${index++}.png`;
       await files.write(path, png);
       assets.texts[text.id] = path;
       if (text.wipeIn || text.wipeOut) assets.boxes[text.id] = measureText(text, full.width, full.height);
+      const states = text.karaoke?.marks.length ? karaokeStates(text) : [];
+      if (states.length > 1) {
+        // 逐词高亮：每个阶段一张 PNG，用 concat 清单按时长拼成一条透明画面流（清单内路径相对清单所在目录）。
+        await writeBlank();
+        const entries = text.start > 0 ? [`file '${name(blank)}'`, `duration ${text.start.toFixed(3)}`] : [];
+        let last = blank;
+        for (const state of states) {
+          const image = await textPng(text, full.width, full.height, state.lit);
+          if (!image) continue;
+          last = `${folder}/text-${index++}.png`;
+          await files.write(last, image);
+          entries.push(`file '${name(last)}'`, `duration ${(state.end - state.start).toFixed(3)}`);
+        }
+        entries.push(`file '${name(blank)}'`, "duration 1", `file '${name(blank)}'`);
+        const list = `${folder}/karaoke-${index++}.txt`;
+        await files.write(list, entries.join("\n"));
+        (assets.karaoke ??= {})[text.id] = list;
+      }
+    }
+    index = 0;
+    for (const clip of full.clips) {
+      if (!clip.lut || clip.kind === "audio" || clip.kind === "effect") continue;
+      const lut = mixLut(await loadLut(clip.lut.src, path => files.readText(path)), clip.lut.amount ?? 1);
+      const path = `${folder}/lut-${index++}.cube`;
+      await files.write(path, cubeText(lut));
+      (assets.luts ??= {})[clip.id] = path;
     }
     index = 0;
     for (const clip of full.clips) {
@@ -427,6 +568,39 @@ export function createMedia(directory: string) {
     });
   }
 
+  /**
+   * Agent 看画面：时间线 `times` 处按导出效果渲染（给 `path` 时取素材源文件秒），缩成 `width` 宽的 JPEG，返回 base64。
+   * 临时文件按序号覆盖。
+   */
+  async function peekFrames(doc: VideoDoc, times: number[], width: number, path?: string, signal?: AbortSignal) {
+    const folder = `${videoFolders.work}/cache`;
+    await ensureDirectory(folder);
+    const factory = await ffmpeg();
+    const scale = `scale='min(${width},iw)':-2`;
+    const result: { time: number; data: string }[] = [];
+    for (const [index, time] of times.entries()) {
+      signal?.throwIfAborted();
+      const output = `${folder}/peek-${index}.jpg`;
+      if (path) {
+        const command = factory(path).noAudio().frames(1).videoFilters(scale).outputOptions(["-q:v", "4"]);
+        if (mediaKind(path) === "video") command.seekInput(Math.max(0, time));
+        await run(command, output, signal);
+      } else {
+        const still = `${folder}/peek-${index}.png`;
+        await queueRender(async () => {
+          const { command } = await prepare(doc, { frameAt: time }, signal);
+          await run(command, still, signal);
+        });
+        await run(factory(still).frames(1).videoFilters(scale).outputOptions(["-q:v", "4"]), output, signal);
+      }
+      const bytes = new Uint8Array(await files.read(output));
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      result.push({ time, data: btoa(binary) });
+    }
+    return result;
+  }
+
   /** 导出时间线；进度以 0–1 回报，返回输出路径。 */
   function runExport(doc: VideoDoc, options: PlanOptions, name: string, onProgress: (progress: number) => void, signal: AbortSignal) {
     return queueRender(async () => {
@@ -439,6 +613,71 @@ export function createMedia(directory: string) {
     });
   }
 
+  /** 导出质检：解码成片一次，读出黑场、冻帧、静音与响度。`stills` 为图片片段的范围（成片秒）。 */
+  async function checkFile(path: string, stills: Span[] = [], signal?: AbortSignal): Promise<QaReport> {
+    probes.delete(path);
+    const info = await probe(path);
+    const key = pathKey(path);
+    const folder = `${videoFolders.work}/cache`;
+    await ensureDirectory(folder);
+    const videoReport = `${folder}/qa-${key}-v.txt`;
+    const audioReport = `${folder}/qa-${key}-a.txt`;
+    await Promise.all([files.write(videoReport, ""), files.write(audioReport, "")]);
+    const factory = await ffmpeg();
+    const command = factory(path);
+    if (info.video) command.videoFilters(qaVideoFilter(videoReport));
+    else command.noVideo();
+    if (info.audio) command.audioFilters(qaAudioFilter(audioReport));
+    else command.noAudio();
+    await workLimit(() => run(command.format("null"), `${folder}/qa-${key}.null`, signal));
+    const [videoText, audioText] = await Promise.all([info.video ? files.readText(videoReport) : null, info.audio ? files.readText(audioReport) : null]);
+    return qaReport(videoText, audioText, info.duration ?? 0, stills);
+  }
+
+  /**
+   * 导出剪映草稿：写入 exports/<名称>-剪映草稿-<时间>/，再请服务端复制到本机剪映与 CapCut 的草稿目录。
+   * 返回工作区里的草稿文件夹与复制到的位置（未安装剪映时为空）。
+   */
+  async function exportJianying(doc: VideoDoc, name: string) {
+    const sources = new Map<string, SourceInfo>();
+    await Promise.all([...new Set(doc.clips.filter(clip => clip.kind !== "effect").map(clip => clip.src))].map(async src => sources.set(src, await probe(src).catch(() => ({ duration: null, width: null, height: null })))));
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
+    const folder = `${videoFolders.exports}/${name}-剪映草稿-${stamp}`;
+    await ensureDirectory(videoFolders.exports);
+    await ensureDirectory(folder);
+    const draft = docToJianying(doc, directory, `${name}-${stamp}`, sources);
+    await files.write(`${folder}/draft_content.json`, draft.content);
+    await files.write(`${folder}/draft_info.json`, draft.content);
+    await files.write(`${folder}/draft_meta_info.json`, draft.meta);
+    const { data } = await axios.post("/api/jianying/install", { directory, path: folder }, { headers: { "x-toonflow-workspace": "1" } });
+    return { folder, installed: data?.code === 200 ? (data.data.installed as string[]) : [] };
+  }
+
+  const stems = new Map<string, Promise<{ voice: string; music: string }>>();
+  /** 素材的人声与伴奏（工作区 WAV 路径）；同一文件只分离一次，失败后可重试。 */
+  function stemsOf(path: string, signal?: AbortSignal, onProgress?: (progress: number, label: string) => void) {
+    let job = stems.get(path);
+    if (!job) {
+      job = separateFile(directory, path, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onProgress);
+      stems.set(path, job);
+      job.catch(() => { if (stems.get(path) === job) stems.delete(path); });
+    }
+    return job;
+  }
+
+  const transcripts = new Map<string, Promise<Word[]>>();
+  /** 素材的逐词文稿（源文件秒）；同一文件与设置只转写一次，失败后可重试。 */
+  function transcriptOf(path: string, signal?: AbortSignal, onProgress?: (progress: number, label: string) => void, fresh = false) {
+    const key = `${path}|${whisperModel.value}|${whisperLanguage.value}`;
+    let job = fresh ? undefined : transcripts.get(key);
+    if (!job) {
+      job = transcribeFile(directory, path, {}, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onProgress).then(result => result.words);
+      transcripts.set(key, job);
+      job.catch(() => { if (transcripts.get(key) === job) transcripts.delete(key); });
+    }
+    return job;
+  }
+
   function dispose() {
     lifetime.abort(new DOMException("剪辑面板已关闭", "AbortError"));
     for (const held of urls.values()) held.entry.release();
@@ -446,5 +685,5 @@ export function createMedia(directory: string) {
     for (const image of stripUrls) URL.revokeObjectURL(image);
   }
 
-  return { files, url, acquire, probe, clipFor, peaksOf, stripOf, thumbOf, still, convertRecording, importFile, renderFrame, runExport, writeNew, ensureDirectory, dispose };
+  return { files, url, acquire, probe, clipFor, peaksOf, samplesOf, scenesOf, transcriptOf, stemsOf, checkFile, exportJianying, framesOf, colorFramesOf, peekFrames, stripOf, thumbOf, still, convertRecording, importFile, renderFrame, runExport, writeNew, ensureDirectory, dispose };
 }

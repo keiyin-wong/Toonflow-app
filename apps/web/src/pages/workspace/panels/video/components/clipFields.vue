@@ -87,6 +87,8 @@
           <fieldRow v-if="clip.transition" label="时长" kind="number" suffix="s" :value="clip.transition.duration" :min="0.05" :max="5" @change="value => set({ transition: { ...clip.transition!, duration: value } })" />
           <fieldRow v-if="clip.transition && transitionDirected.includes(clip.transition.kind)" label="方向" kind="pick" :value="clip.transition.direction ?? 'left'" :options="directionOptions"
             @change="value => set({ transition: { ...clip.transition!, direction: value as VideoDirection } })" />
+          <fieldRow v-if="clip.transition?.kind === 'dipColor'" label="颜色" kind="color" :value="clip.transition.color ?? dipColorDefault" :history="history"
+            @live="value => live({ transition: { ...clip.transition!, color: value } })" />
           <p v-if="place.into && clip.transition && place.into.d < clip.transition.duration - 0.01" class="fieldHint">相邻片段不够长，已缩短为 {{ place.into.d.toFixed(2) }} 秒。</p>
         </template>
       </inspectorSection>
@@ -114,6 +116,7 @@ import type { History } from "../useHistory";
 import { blendLabels, directionLabels, fitLabels, kenBurnsLabels, transitionLabels } from "../labels";
 import { lookOf } from "../presets";
 import { blends, centreAt, clipLength, directions, isKeyed, minSeconds, patchClips, placeAll, propAt, sequence, setProp, tidyKeys, timecode, transitionDirected, transitionKinds, transitionSeconds } from "../timeline";
+import { dipColorDefault } from "../videoModel";
 import fieldRow from "./fieldRow.vue";
 import inspectorSection from "./inspectorSection.vue";
 import keyButtons from "./keyButtons.vue";
@@ -173,7 +176,7 @@ const cropSides = computed(() => [
   { key: "left" as const, label: translate("裁切左") }, { key: "top" as const, label: translate("裁切上") },
   { key: "right" as const, label: translate("裁切右") }, { key: "bottom" as const, label: translate("裁切下") },
 ]);
-const colorReset: Partial<VideoClip> = { brightness: undefined, contrast: undefined, saturation: undefined, hue: undefined, sepia: undefined, grayscale: undefined, blur: undefined };
+const colorReset: Partial<VideoClip> = { lut: undefined, brightness: undefined, contrast: undefined, saturation: undefined, hue: undefined, sepia: undefined, grayscale: undefined, blur: undefined };
 
 const kenBurnsPresets: Record<string, VideoClip["kenBurns"] | null> = {
   none: null,

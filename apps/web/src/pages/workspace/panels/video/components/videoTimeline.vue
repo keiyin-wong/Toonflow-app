@@ -408,8 +408,8 @@ const dropX = computed(() => {
   return onTrack.slice(0, index).reduce((x, clip) => x + (places.value.get(clip.id)!.end - places.value.get(clip.id)!.start), 0) * props.pps;
 });
 
-const hasFx = (clip: VideoClip) => !!(clip.mask || clip.crop || clip.kenBurns || clip.moveTo || clip.rotation || (clip.opacity ?? 1) < 1 || (clip.brightness ?? 1) !== 1 || (clip.contrast ?? 1) !== 1 || (clip.saturation ?? 1) !== 1 || clip.fadeIn || clip.fadeOut || (clip.scale ?? 1) !== 1 || clip.fit || clip.hue || clip.sepia || clip.grayscale || clip.blur);
-const clipLabel = (clip: VideoClip) => `${clip.kind === "effect" ? "✨ " : ""}${clip.hidden ? "🚫 " : ""}${clip.muted ? "🔇 " : ""}${(clip.speed ?? 1) !== 1 ? `${clip.speed}× ` : ""}${clip.blend && clip.blend !== "normal" ? `[${clip.blend}] ` : ""}${clip.name}`;
+const hasFx = (clip: VideoClip) => !!(clip.lut || clip.mask || clip.crop || clip.kenBurns || clip.moveTo || clip.rotation || (clip.opacity ?? 1) < 1 || (clip.brightness ?? 1) !== 1 || (clip.contrast ?? 1) !== 1 || (clip.saturation ?? 1) !== 1 || clip.fadeIn || clip.fadeOut || (clip.scale ?? 1) !== 1 || clip.fit || clip.hue || clip.sepia || clip.grayscale || clip.blur);
+const clipLabel = (clip: VideoClip) => `${clip.link ? "🔗 " : ""}${clip.kind === "effect" ? "✨ " : ""}${clip.hidden ? "🚫 " : ""}${clip.muted ? "🔇 " : ""}${(clip.speed ?? 1) !== 1 ? `${clip.speed}× ` : ""}${clip.blend && clip.blend !== "normal" ? `[${clip.blend}] ` : ""}${clip.name}`;
 function clipTitle(clip: VideoClip) {
   const place = places.value.get(clip.id)!;
   const span = (place.end - place.start).toFixed(2);

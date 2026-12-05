@@ -173,7 +173,7 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
   const tools = createPluginMarketTools(question);
   const names = new Set(tools.map(tool => tool.name));
   const context = createAgentToolContext(cwd, {}, canvas, question);
-  tools.push(...createVideoEditorTools(context.canvas));
+  tools.push(...createVideoEditorTools(context.canvas, cwd));
   for (const tool of tools) names.add(tool.name);
   function appendTools(definitions: ToolDefinition[], prompt: string, label: string) {
     for (const tool of definitions) {

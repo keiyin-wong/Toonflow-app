@@ -33,6 +33,18 @@
         </div>
       </div>
 
+      <div v-else-if="tab === 'phone'" class="assetsPane">
+        <div class="panelHead"><span class="panelTitle">手机界面</span></div>
+        <p class="paneHint">短剧里刷 IG / 小红书、微信聊天、消息通知、热搜、来电等画面。点击即在播放头处添加，然后在右侧改内容、换头像和图片；拖动边缘调整时长。</p>
+        <div class="tileGrid">
+          <button v-for="name in templateList" :key="name" class="tile" @click="emit('addTemplate', name)">
+            <span class="tileIcon">{{ templateIcons[name] }}</span>
+            <span class="tileLabel">{{ translate(templateNames[name]!) }}</span>
+          </button>
+        </div>
+        <p class="paneHint">“手机外框”放在画面片段上方，再右键片段选“放进手机外框”即可把画面缩进屏幕。</p>
+      </div>
+
       <div v-else-if="tab === 'stickers'" class="assetsPane">
         <div class="panelHead"><span class="panelTitle">贴纸</span></div>
         <p class="paneHint">Emoji 按文字绘制：用字号调整大小，在预览中拖动移动。</p>
@@ -140,7 +152,8 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue
 import { ElMessage } from "element-plus";
 import { msg, t, translate } from "@toonflow/i18n/vue";
 import { capcutMusicEnabled } from "@toonflow/server/capcutMusic";
-import { IconAdjustmentsHorizontal, IconChevronsRight, IconFolder, IconMusic, IconShape, IconSparkles, IconSticker, IconSubtitles, IconTypography } from "@tabler/icons-vue";
+import { IconAdjustmentsHorizontal, IconChevronsRight, IconFolder, IconMusic, IconShape, IconSparkles, IconSticker, IconSubtitles, IconTypography, IconDeviceMobile } from "@tabler/icons-vue";
+import { templateIcons, templateNames } from "../phoneUi";
 import type { VideoBlend, VideoDirection, VideoDoc, VideoEffectKind, VideoShape, VideoTextStyle, VideoTrack, VideoTransitionKind } from "../types";
 import type { History } from "../useHistory";
 import { blendLabels, directionLabels, effectLabels, shapeLabels, transitionLabels } from "../labels";
@@ -150,7 +163,7 @@ import { blends, effectKinds, shapeKinds, stickers, transitionDirected, transiti
 import mediaGrid from "./mediaGrid.vue";
 import projectFields from "./projectFields.vue";
 
-type Tab = "media" | "audio" | "text" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
+type Tab = "media" | "audio" | "text" | "phone" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
 
 /** OpenCut 的素材面板：左侧标签栏与当前标签内容。素材为工作区文件；其他标签在播放头处添加文字、贴纸、图形、特效，或对选中内容应用调色、混合与转场。 */
 const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; pictureClips: number; magneticClips: number }>();
@@ -159,12 +172,14 @@ const emit = defineEmits<{
   addText: [text: string, style: VideoTextStyle]; addShape: [kind: VideoShape["kind"]]; addSticker: [emoji: string]; addEffect: [kind: VideoEffectKind];
   look: [name: string]; blend: [blend: VideoBlend]; transition: [kind: VideoTransitionKind | "cut", duration: number, direction?: VideoDirection];
   importSrt: [text: string, name: string, track: string]; exportSrt: [track: VideoTrack];
-  addOnlineAudio: [url: string, name: string];
+  addOnlineAudio: [url: string, name: string]; addTemplate: [name: string];
 }>();
+const templateList = Object.keys(templateNames);
 const tabs: { id: Tab; label: ReturnType<typeof msg>; icon: unknown }[] = [
   { id: "media", label: msg`素材`, icon: IconFolder },
   { id: "audio", label: msg`音乐与音效`, icon: IconMusic },
   { id: "text", label: msg`文字`, icon: IconTypography },
+  { id: "phone", label: msg`手机界面`, icon: IconDeviceMobile },
   { id: "stickers", label: msg`贴纸`, icon: IconSticker },
   { id: "shapes", label: msg`图形`, icon: IconShape },
   { id: "effects", label: msg`特效`, icon: IconSparkles },
@@ -185,13 +200,14 @@ const textTracks = computed(() => props.history.content.value.tracks.filter(trac
 const captionTrack = computed(() => textTracks.value.find(track => track.id === captionTrackId.value) ?? textTracks.value[0]);
 const effectIcons: Partial<Record<VideoEffectKind, string>> = { shake: "📳", flash: "⚡", glitch: "📺", vignette: "🔅", oldFilm: "🎞️", grain: "🌫️", lightLeak: "🌅", dirBlur: "💨", adjust: "🎚️" };
 const transitionGroups: { title: ReturnType<typeof msg>; kinds: VideoTransitionKind[] }[] = [
-  { title: msg`回忆`, kinds: ["flash", "leak", "blink"] },
-  { title: msg`经典`, kinds: ["dissolve", "dipBlack", "dipWhite"] },
+  { title: msg`回忆`, kinds: ["flash", "leak", "blink", "burn", "rackFocus"] },
+  { title: msg`经典`, kinds: ["dissolve", "dipBlack", "dipWhite", "dipColor", "lumaBlend"] },
   { title: msg`移动`, kinds: ["whip", "push", "slide"] },
-  { title: msg`揭开`, kinds: ["wipe", "circle"] },
-  { title: msg`动感`, kinds: ["zoom", "spin", "glitch"] },
+  { title: msg`揭开`, kinds: ["wipe", "softWipe", "lineWipe", "circle", "pageCurl"] },
+  { title: msg`动感`, kinds: ["zoom", "windup", "radialBlur", "impact", "spin", "glitch"] },
 ];
-const transitionIcons: Record<VideoTransitionKind, string> = { flash: "✨", leak: "🌅", blink: "👁️", dissolve: "◐", dipBlack: "⬛", dipWhite: "⬜", whip: "💨", push: "⇆", slide: "⇤", wipe: "▧", circle: "◎", zoom: "🔍", spin: "🌀", glitch: "📺" };
+const transitionIcons: Record<VideoTransitionKind, string> = { flash: "✨", leak: "🌅", blink: "👁️", dissolve: "◐", dipBlack: "⬛", dipWhite: "⬜", whip: "💨", push: "⇆", slide: "⇤", wipe: "▧", circle: "◎", zoom: "🔍", spin: "🌀", glitch: "📺",
+  lumaBlend: "🔆", softWipe: "▤", lineWipe: "▕", pageCurl: "📄", rackFocus: "🎯", burn: "🔥", impact: "💥", windup: "⏩", radialBlur: "🌪️", dipColor: "🟧" };
 const arrows: { dir: VideoDirection; label: string }[] = [{ dir: "left", label: "←" }, { dir: "right", label: "→" }, { dir: "up", label: "↑" }, { dir: "down", label: "↓" }];
 const polygonPoints = (sides: number, radius: number) => Array.from({ length: sides }, (_, index) => {
   const angle = -Math.PI / 2 + (index * 2 * Math.PI) / sides;

@@ -37,14 +37,15 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, provide, ref, watch, watchEffect, type CSSProperties, type ShallowRef } from "vue";
-import type { VideoDoc, VideoText } from "../types";
+import type { VideoClip, VideoDoc, VideoText } from "../types";
 import type { History } from "../useHistory";
 import { drawText, measureText } from "../captions";
+import { templateImagesVersion } from "../phoneUi";
 import { platformZones, type GuideMode } from "../guides";
 import { useWheelZoom } from "../viewZoom";
 import {
   boxSize, centreAt, docLength, hasContent, isKeyed, patchClips, patchTexts, placeAll, propAt, setProps, textAlphaAt, textOffsetAt, textTracksBackToFront,
-  textWipeBlur, textWipeSoft, textWipeAt, transitionEffects, videoTracksBackToFront, type Place,
+  karaokeLit, textWipeBlur, textWipeSoft, textWipeAt, transitionEffects, videoTracksBackToFront, type Place,
 } from "../timeline";
 import previewGroup from "./previewGroup.vue";
 import previewSound from "./previewSound.vue";
@@ -156,6 +157,7 @@ watchEffect(() => {
   const context = canvas?.getContext("2d");
   const value = doc.value;
   const now = time.value;
+  void templateImagesVersion.value;
   if (!canvas || !context) return;
   const ratio = devicePixelRatio || 1;
   // 每帧重设尺寸会重新分配画布，尺寸不变时只清空。
@@ -180,7 +182,7 @@ watchEffect(() => {
       context.save();
       context.translate(offset.dx * value.width, offset.dy * value.height);
       const wipe = textWipeAt(text, now);
-      if (wipe === null) drawText(context, text, value.width, value.height);
+      if (wipe === null) drawText(context, text, value.width, value.height, karaokeLit(text, now), now - text.start);
       else drawWiped(context, text, value, wipe);
       context.restore();
     }
@@ -212,8 +214,11 @@ watch([() => props.playing, () => props.rate < 0], ([playing]) => {
       return;
     }
     const magneticId = value.tracks.find(track => track.magnetic)?.id;
-    const master = value.clips.find(clip => clip.track === magneticId && clip.kind === "video" && start >= placeMap.get(clip.id)!.start && start < placeMap.get(clip.id)!.end);
-    const element = master && (elements.get(master.id) as HTMLVideoElement | undefined);
+    const covers = (clip: VideoClip) => start >= placeMap.get(clip.id)!.start && start < placeMap.get(clip.id)!.end - 0.05;
+    // 主时钟：V1 视频；没有时取正在发声的配乐或音效（图片、空隙处画面跟着音乐走，不会与声音逐渐错开）。
+    const master = value.clips.find(clip => clip.track === magneticId && clip.kind === "video" && covers(clip))
+      ?? value.clips.find(clip => (clip.kind === "audio" || clip.kind === "video") && !clip.muted && covers(clip) && elements.get(clip.id) && !elements.get(clip.id)!.paused && !elements.get(clip.id)!.muted);
+    const element = master && elements.get(master.id);
     if (master && element) {
       const place = placeMap.get(master.id)!;
       if (!element.paused && !element.seeking && element.readyState >= 3) next = place.start + (element.currentTime - master.in) / (master.speed ?? 1);

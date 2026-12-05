@@ -195,6 +195,15 @@ export async function loadSettings() {
   void refreshToonflowProvider();
 }
 
+/** 服务端改过设置（如自动添加本机订阅供应商）后重新读取。 */
+export async function reloadSettings() {
+  const { data, headers } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" } });
+  if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) throw new Error("读取设置失败");
+  settings.value = data.data;
+  settingsRevision = headers["x-toonflow-settings-revision"] === undefined ? undefined : Number(headers["x-toonflow-settings-revision"]);
+  await refreshModelChoices(true);
+}
+
 export function saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined, signal?: AbortSignal) {
   // ACT: 队列内读取最新配置再计算变更，确认成功后发布；仅协调当前页面的保存。
   const saving = saveQueue.then(async () => {

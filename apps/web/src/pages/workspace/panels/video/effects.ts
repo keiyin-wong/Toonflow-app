@@ -2,8 +2,8 @@
 
 import type { VideoClip, VideoDoc } from "./types";
 import {
-  circleFeather, dirBlurMax, flashAlpha, flickerAlpha, fxGrid, glitchAt, glitchSplit, grainMax, leakLevel, oldFilmLook, shakeAt, spinAt, vignetteAlpha, wipeFeather, zoomAt,
-  type Place, type Reveal,
+  circleFeather, dirBlurMax, flashAlpha, flickerAlpha, fxGrid, glitchAt, glitchSplit, grainMax, leakLevel, oldFilmLook, shakeAt, spinAt, vignetteAlpha, wipeEdge, zoomAt,
+  type Place, type Reveal, type WipeDir,
 } from "./videoModel";
 
 /** 片段调色对应的 CSS filter，顺序与导出一致：亮度、对比度、饱和度、色相、棕褐、灰度。 */
@@ -88,9 +88,20 @@ export function revealMask(reveal: Reveal, w: number, h: number): string {
     const radius = reveal.e * (Math.hypot(w, h) / 2 + feather);
     return `radial-gradient(circle at 50% 50%, #000 ${radius - feather}px, transparent ${radius}px)`;
   }
-  const edge = reveal.e * (1 + wipeFeather);
-  const to = { right: "right", left: "left", down: "bottom", up: "top" }[reveal.dir];
-  return `linear-gradient(to ${to}, #000 ${(edge - wipeFeather) * 100}%, transparent ${edge * 100}%)`;
+  const edge = wipeEdge(reveal);
+  const to = wipeTo[reveal.dir];
+  const solid = `#000 ${(edge - reveal.f) * 100}%, transparent ${edge * 100}%`;
+  return `linear-gradient(to ${to}, ${reveal.band ? `${solid}, #000 ${edge * 100}%, #000 ${(edge + reveal.band) * 100}%, transparent ${(edge + reveal.band) * 100}%` : solid})`;
+}
+
+const wipeTo: Record<WipeDir, string> = { right: "right", left: "left", down: "bottom", up: "top", diagonal: "top left" };
+
+/** 擦除边缘色带（白色划线、翻页纸背）的 CSS 背景，叠在片段画框上；没有色带时为 null。 */
+export function revealBand(reveal: Reveal): string | null {
+  if (reveal.kind !== "wipe" || !reveal.band || !reveal.color) return null;
+  const edge = wipeEdge(reveal) * 100;
+  const end = edge + reveal.band * 100;
+  return `linear-gradient(to ${wipeTo[reveal.dir]}, transparent ${edge}%, ${reveal.color} ${edge}%, ${reveal.color} ${end}%, transparent ${end}%)`;
 }
 
 const vignettes = new Map<string, string>();

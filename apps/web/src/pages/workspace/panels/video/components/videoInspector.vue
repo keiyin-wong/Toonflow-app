@@ -10,6 +10,7 @@
       <effectFields v-else-if="clips[0]?.kind === 'effect'" :key="clips[0].id" :clip="clips[0]" :history="history" />
       <clipFields v-else-if="clips[0]" :key="clips[0].id" :clip="clips[0]" :history="history" :time="time"
         @seek="value => emit('seek', value)" @detachAudio="id => emit('detachAudio', id)" @freeze="id => emit('freeze', id)" />
+      <templateFields v-else-if="texts[0]?.template" :key="`tpl-${texts[0].id}`" :text="texts[0] as VideoText & { template: VideoTemplate }" :history="history" />
       <textFields v-else-if="texts[0]" :key="texts[0].id" :text="texts[0]" :history="history" />
       <projectFields v-else :history="history" />
     </div>
@@ -20,11 +21,12 @@
 import { computed, provide, ref, watch } from "vue";
 import { msg, translate } from "@toonflow/i18n/vue";
 import { IconArrowsMove, IconBrightnessHalf, IconGauge, IconMask, IconMusic, IconSparkles } from "@tabler/icons-vue";
-import type { VideoDoc } from "../types";
+import type { VideoDoc, VideoTemplate, VideoText } from "../types";
 import type { History } from "../useHistory";
 import clipFields from "./clipFields.vue";
 import effectFields from "./effectFields.vue";
 import textFields from "./textFields.vue";
+import templateFields from "./templateFields.vue";
 import multiFields from "./multiFields.vue";
 import projectFields from "./projectFields.vue";
 

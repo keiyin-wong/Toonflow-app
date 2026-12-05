@@ -32,6 +32,8 @@ export const effectHints: Partial<Record<VideoEffectKind, ReturnType<typeof msg>
 export const transitionLabels: Record<VideoTransitionKind, ReturnType<typeof msg>> = {
   dissolve: msg`交叉叠化`, dipBlack: msg`闪黑`, dipWhite: msg`闪白`, flash: msg`闪光（回忆）`, leak: msg`漏光`, blink: msg`眨眼（醒来）`,
   whip: msg`甩镜`, push: msg`推入`, slide: msg`滑入`, wipe: msg`擦除`, circle: msg`圆形展开`, zoom: msg`缩放`, spin: msg`旋转`, glitch: msg`故障`,
+  lumaBlend: msg`叠加`, softWipe: msg`柔化擦除`, lineWipe: msg`白色划线`, pageCurl: msg`翻页`, rackFocus: msg`焦点`, burn: msg`光溶`,
+  impact: msg`冲击抖动`, windup: msg`推进`, radialBlur: msg`径向模糊`, dipColor: msg`闪色`,
 };
 export const directionLabels: Record<VideoDirection, ReturnType<typeof msg>> = { left: msg`向左`, right: msg`向右`, up: msg`向上`, down: msg`向下` };
 export const motionLabels: Record<VideoTextMotion | "none", ReturnType<typeof msg>> = { none: msg`无`, up: msg`向上 ↑`, down: msg`向下 ↓`, left: msg`向左 ←`, right: msg`向右 →` };

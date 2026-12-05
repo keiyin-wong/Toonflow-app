@@ -230,7 +230,8 @@ function setDocumentPanel(value: Element | ComponentPublicInstance | null) {
   if (value && directory) documentPanelCache.value = { directory, instance: value as InstanceType<typeof documentPanel> };
 }
 // Agent 的剪辑操作和画布操作走同一条通道，按名称转给剪辑面板（切到剪辑面板，用户能看到改动）。
-const videoOperations = new Set(["getVideoEditor", "openVideoProject", "editVideo", "exportVideo"]);
+const videoOperations = new Set(["getVideoEditor", "openVideoProject", "editVideo", "analyzeVideoAudio", "detectVideoScenes", "transcribeVideo", "undoVideo", "exportVideo",
+  "viewVideoFrames", "probeVideoMedia", "inspectVideoColor", "findVideoHighlights", "manageVideoProjects", "videoVersions", "listVideoFonts"]);
 async function callVideo(name: string, args: Record<string, unknown>, signal: AbortSignal) {
   if (!(await switchPanel("video"))) throw new Error("剪辑面板无法打开，请检查文档是否保存成功");
   const panel = await waitForControlValue(() => videoPanelRef.value?.ready ? videoPanelRef.value : undefined, signal);

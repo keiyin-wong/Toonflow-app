@@ -34,6 +34,11 @@
       <fieldRow label="模糊擦入" kind="number" suffix="s" :value="text.wipeIn ?? 0" :min="0" :max="text.duration" @change="value => set({ wipeIn: value || undefined })" />
       <fieldRow label="模糊擦出" kind="number" suffix="s" :value="text.wipeOut ?? 0" :min="0" :max="text.duration" @change="value => set({ wipeOut: value || undefined })" />
       <p v-if="!text.wipeIn && !text.wipeOut" class="fieldHint">模糊擦除让文字在柔和的模糊边缘后从左到右出现（约 {{ textWipeSeconds }} 秒）。</p>
+      <template v-if="text.karaoke">
+        <fieldRow label="逐词高亮" kind="color" :value="text.karaoke.color" :history="history" @live="value => history.live(patchTexts(history.content.value, [text.id], item => ({ karaoke: item.karaoke && { ...item.karaoke, color: value } })))" />
+        <p class="fieldHint">念到的字换成这个颜色，时间来自转写。</p>
+        <el-button size="small" text @click="set({ karaoke: undefined })">去掉逐词高亮</el-button>
+      </template>
     </inspectorSection>
 
     <inspectorSection title="字体">

@@ -4,8 +4,9 @@ const limit = 200;
 
 /**
  * 带撤销 / 重做的文档。`set` 记录一步；拖动包含多次更新但只算一步：`begin` 记下起点，`live` 更新但不记录，`end` 在有变化时记录起点。
+ * `normalize(before, after)` 在每次修改后整理新内容（如同步联动片段）；拖动中 `before` 为拖动起点。
  */
-export function useHistory<Content extends object>(initial: Content) {
+export function useHistory<Content extends object>(initial: Content, normalize?: (before: Content, after: Content) => Content) {
   const content = shallowRef(initial);
   const past = shallowRef<Content[]>([]);
   const future = shallowRef<Content[]>([]);
@@ -18,7 +19,8 @@ export function useHistory<Content extends object>(initial: Content) {
   }
 
   function set(next: Content | ((value: Content) => Content)) {
-    const value = resolve(next);
+    let value = resolve(next);
+    if (normalize && value !== content.value) value = normalize(content.value, value);
     if (value === content.value) return;
     record(content.value);
     content.value = value;
@@ -29,7 +31,8 @@ export function useHistory<Content extends object>(initial: Content) {
   }
 
   function live(next: Content | ((value: Content) => Content)) {
-    content.value = resolve(next);
+    const value = resolve(next);
+    content.value = normalize && value !== content.value ? normalize(started ?? content.value, value) : value;
   }
 
   function end() {

@@ -21,6 +21,10 @@
       <div v-else class="welcomeContent">
         <h1 id="welcomeTitle">快速开始</h1>
         <p class="description">登录 Toonflow 即可免配置快速开始，直接开启创作。</p>
+        <div v-if="subProxyReady" class="subProxyReady">
+          <el-alert type="success" :closable="false" showIcon title="已用这台电脑上登录的 Claude / Gemini 订阅配好模型，不需要 API Key，可以直接开始使用。" />
+          <el-button class="startButton" type="primary" :loading="saving" @click="completeSetup">直接开始使用</el-button>
+        </div>
         <accountPanel v-if="!loggedIn" class="accountContent" @loggedIn="startWithAccount" />
         <el-button v-else class="startButton" type="primary" :loading="saving" @click="completeSetup">开始使用</el-button>
         <div class="secondaryActions">
@@ -52,7 +56,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { IconArrowLeft, IconDevices } from "@tabler/icons-vue";
@@ -71,6 +75,8 @@ const mobileConnectVisible = ref(false);
 const view = ref<"welcome" | "custom">("welcome");
 const loggedIn = ref(!!toonflowAccountToken.value);
 const saving = ref(false);
+// 首次启动时自动添加的本机订阅供应商（见 lib/subProxy.ts）已有模型：不用登录或填 Key 就能开始。
+const subProxyReady = computed(() => !multiTenantEnabled.value && customProviders.value.some(provider => provider.id.startsWith("claudeSub") && provider.models.length));
 const router = useRouter();
 const hello = useHelloStore();
 
@@ -188,6 +194,13 @@ async function completeSetup() {
       .startButton {
         width: 100%;
         min-height: 42px;
+      }
+
+      .subProxyReady {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-bottom: 24px;
       }
 
       .buttonIcon {

@@ -1,7 +1,8 @@
 // 时间线编辑操作：鼠标与快捷键背后的纯函数。位置与外观规则在 videoModel.ts。
 
-import type { VideoClip, VideoDoc, VideoText, VideoTrack } from "./types";
-import { addTrack, boxSize, clipLength, fitsTrack, isStill, magneticTrack, minSeconds, placeAll, shiftKeys, splitItems, subtitleStyle, uid, type Place } from "./videoModel";
+import type { VideoClip, VideoDoc, VideoTemplate, VideoText, VideoTrack } from "./types";
+import { frameScale, newTemplate } from "./phoneUi";
+import { addTrack, boxSize, clipLength, fitsTrack, isStill, magneticTrack, minSeconds, newTrack, placeAll, shiftKeys, splitItems, subtitleStyle, uid, type Place } from "./videoModel";
 
 export * from "./videoModel";
 
@@ -275,6 +276,20 @@ export function snapPoints(doc: VideoDoc, places: Map<string, Place>, playhead: 
   return points;
 }
 
+/** 复制出的片段换成新的联动组，避免和原片段混成一组；同一批复制出的片段之间仍然联动，只复制了组里一个片段时副本不再联动。 */
+export function relinkCopies(doc: VideoDoc, made: string[]): VideoDoc {
+  const copies = doc.clips.filter(clip => made.includes(clip.id) && clip.link);
+  if (!copies.length) return doc;
+  const counts = new Map<string, number>();
+  for (const clip of copies) counts.set(clip.link!, (counts.get(clip.link!) ?? 0) + 1);
+  const fresh = new Map<string, string>();
+  return patchClips(doc, copies.map(clip => clip.id), clip => {
+    if (counts.get(clip.link!)! < 2) return { link: undefined };
+    if (!fresh.has(clip.link!)) fresh.set(clip.link!, uid());
+    return { link: fresh.get(clip.link!) };
+  });
+}
+
 /** 在原项之后复制片段与文字（磁性轨上紧随其后），返回副本 id。 */
 export function duplicate(doc: VideoDoc, ids: string[]): { doc: VideoDoc; made: string[] } {
   const places = placeAll(doc);
@@ -295,7 +310,7 @@ export function duplicate(doc: VideoDoc, ids: string[]): { doc: VideoDoc; made: 
     texts.push(copy);
     made.push(copy.id);
   }
-  return { doc: { ...doc, clips, texts }, made };
+  return { doc: relinkCopies({ ...doc, clips, texts }, made), made };
 }
 
 /** 复制内容：片段与文字，时间相对其中最早的一项。 */
@@ -331,10 +346,10 @@ export function pasteItems(doc: VideoDoc, clipboard: Clipboard, t: number): { do
     next = { ...next, texts: [...next.texts, copy] };
     made.push(copy.id);
   }
-  return { doc: next, made };
+  return { doc: relinkCopies(next, made), made };
 }
 
-/** 分离音频：视频片段的声音成为音频轨上的独立片段，原视频静音。 */
+/** 分离音频：视频片段的声音成为音频轨上的独立片段，原视频静音；两者联动。 */
 export function detachAudio(doc: VideoDoc, id: string): { doc: VideoDoc; made: string | null } {
   const clip = doc.clips.find(item => item.id === id);
   if (!clip || clip.kind !== "video") return { doc, made: null };
@@ -342,13 +357,39 @@ export function detachAudio(doc: VideoDoc, id: string): { doc: VideoDoc; made: s
   let next = doc;
   let audio = freeTrackAt(doc, "audio", place.start, place.end);
   if (!audio) ({ doc: next, track: audio } = addTrack(doc, "audio"));
+  const link = clip.link ?? uid();
   const sound: VideoClip = {
-    id: uid(), track: audio.id, kind: "video", src: clip.src, name: `${clip.name}（音频）`, in: clip.in, out: clip.out, start: place.start,
+    id: uid(), track: audio.id, kind: "video", src: clip.src, name: `${clip.name}（音频）`, in: clip.in, out: clip.out, start: place.start, link,
     ...(clip.srcDuration && { srcDuration: clip.srcDuration }), ...(clip.speed && { speed: clip.speed }), ...(clip.volume !== undefined && { volume: clip.volume }),
     ...(clip.audioFadeIn && { audioFadeIn: clip.audioFadeIn }), ...(clip.audioFadeOut && { audioFadeOut: clip.audioFadeOut }),
   };
-  const quiet = patchClips(next, [id], { muted: true });
+  const quiet = patchClips(next, [id], { muted: true, link });
   return { doc: { ...quiet, clips: [...quiet.clips, sound] }, made: sound.id };
+}
+
+/**
+ * 人声分离的结果放回时间线：`stems` 为与素材等长的人声 / 伴奏 WAV。`keep` 指定放哪几条，各占一条当时空闲的音频轨，
+ * 入出点、变速、音量与原片段一致；原片段静音（音频片段则隐藏），画面不动。人声、伴奏与原片段联动。
+ */
+export function placeStems(doc: VideoDoc, id: string, stems: { voice: string; music: string }, keep: "voice" | "music" | "both" = "both"): { doc: VideoDoc; made: string[] } {
+  const clip = doc.clips.find(item => item.id === id);
+  if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) return { doc, made: [] };
+  const place = placeAll(doc).get(id)!;
+  const link = clip.link ?? uid();
+  let next = clip.kind === "video" ? patchClips(doc, [id], { muted: true, link }) : patchClips(doc, [id], { muted: true, hidden: true, link });
+  const made: string[] = [];
+  for (const stem of keep === "both" ? (["voice", "music"] as const) : [keep]) {
+    let track = freeTrackAt(next, "audio", place.start, place.end);
+    if (!track) ({ doc: next, track } = addTrack(next, "audio"));
+    const sound: VideoClip = {
+      id: uid(), track: track.id, kind: "audio", src: stems[stem], name: `${clip.name}（${stem === "voice" ? "人声" : "伴奏"}）`, in: clip.in, out: clip.out, start: place.start, link,
+      ...(clip.srcDuration && { srcDuration: clip.srcDuration }), ...(clip.speed && { speed: clip.speed }), ...(clip.volume !== undefined && { volume: clip.volume }),
+      ...(clip.audioFadeIn && { audioFadeIn: clip.audioFadeIn }), ...(clip.audioFadeOut && { audioFadeOut: clip.audioFadeOut }),
+    };
+    next = { ...next, clips: [...next.clips, sound] };
+    made.push(sound.id);
+  }
+  return { doc: next, made };
 }
 
 /** 把片段做成老照片：缩小、加白边、叠在自身的模糊副本上，并在角落写上日期（放在当时空闲的文字轨，没有则新建）。 */
@@ -416,3 +457,39 @@ export const extOf = (name: string) => (name.includes(".") ? name.split(".").pop
 export const mediaKind = (name: string): VideoClip["kind"] | null =>
   videoExtensions.has(extOf(name)) ? "video" : imageExtensions.has(extOf(name)) ? "image" : audioExtensions.has(extOf(name)) ? "audio" : null;
 export const fileName = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+
+/**
+ * 在 `start` 处放一个手机界面模板：放在视频轨正上方、与之不重叠的文字轨（在其他文字与字幕之下），没有时新建一条。
+ * 返回新文档与模板文字项 id。
+ */
+export function placeTemplate(doc: VideoDoc, template: VideoTemplate, start: number, duration: number): { doc: VideoDoc; id: string } {
+  const end = start + duration;
+  const free = (track: VideoTrack) => !doc.texts.some(text => text.track === track.id && text.start < end - 1e-6 && text.start + text.duration > start + 1e-6);
+  const textTracks = doc.tracks.filter(track => track.kind === "text");
+  let track = [...textTracks].reverse().find(item => !item.locked && free(item));
+  let next = doc;
+  if (!track) {
+    track = newTrack("text", doc);
+    track.name = `手机${textTracks.length + 1}`;
+    const tracks = [...doc.tracks];
+    tracks.splice(Math.max(0, tracks.findIndex(item => item.kind === "video")), 0, track);
+    next = { ...doc, tracks };
+  }
+  const id = uid();
+  const text: VideoText = { id, track: track.id, text: "", start, duration, style: { ...subtitleStyle, x: 0.5, y: 0.5 }, template };
+  return { doc: { ...next, texts: [...next.texts, text] }, id };
+}
+
+/** 把画面片段缩放进手机外框的屏幕（铺满屏幕，超出部分被外框盖住）；时间范围内没有外框时一并添加。 */
+export function frameClip(doc: VideoDoc, id: string, places = placeAll(doc)): { doc: VideoDoc; frame?: string } {
+  const clip = doc.clips.find(item => item.id === id);
+  const place = places.get(id);
+  if (!clip || !place || (clip.kind !== "video" && clip.kind !== "image")) throw new Error("请选择视频或图片片段");
+  const scale = frameScale(doc.width, doc.height);
+  let next: VideoDoc = { ...doc, clips: doc.clips.map(item => (item.id === id ? { ...item, fit: "fill" as const, scale, x: 0.5, y: 0.5 } : item)) };
+  const covered = doc.texts.some(text => text.template?.kind === "frame" && text.start <= place.start + 1e-3 && text.start + text.duration >= place.end - 1e-3);
+  if (covered) return { doc: next };
+  const placed = placeTemplate(next, newTemplate("frame"), place.start, place.end - place.start);
+  next = placed.doc;
+  return { doc: next, frame: placed.id };
+}
