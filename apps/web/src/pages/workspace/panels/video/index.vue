@@ -248,7 +248,9 @@ import {
   addEffectTrack, addTrack, asPhoto, canJoin, frameClip, placeTemplate, clipLength, closeGaps, copyItems, detachAudio, docLength, duplicate, effectSeconds, effectTrackFor, extOf, fileName, fits, fonts, formatSrt,
   freeTrackAt, gapAt, insertIndex, itemsAcross, joinItems, magneticTrack, mediaKind, mergeDocs, newDoc, newEffect, newShape, normalizeDoc, parseSrt, pasteItems, patchClips,
   patchTexts, patchTracks, placeAll, placeClip, remove, removeRange, shapeStyle, smpte, snapPoints, splitItems, subtitleStyle, syncDelete, textSeconds, trim, uid, type Clipboard,
+  directions, transitionDirected, transitionKinds, withTransition,
 } from "./timeline";
+import { directionLabels, transitionLabels } from "./labels";
 import assetsPanel from "./components/assetsPanel.vue";
 import videoPreview from "./components/videoPreview.vue";
 import videoTimeline, { type MenuTarget, type ProgramRange } from "./components/videoTimeline.vue";
@@ -1512,6 +1514,22 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
       { label: translate("重命名标记…"), onClick: () => void ElMessageBox.prompt(translate("标签"), translate("标记"), { inputValue: marker.label }).then(({ value }) => { if (currentSession(session)) history.set(current => ({ ...current, markers: current.markers.map(item => (item.id === marker.id ? { ...item, label: value } : item)) })); }, () => {}) },
       { label: translate("删除标记"), danger: true, onClick: () => history.set(current => remove(current, [marker.id])) },
     );
+  } else if (target.transition) {
+    // 转场标记：转场存在后一片段上；时长为设置值，相邻片段不够长时实际会缩短。
+    const clip = doc.value.clips.find(item => item.id === target.transition);
+    if (!clip?.transition) return;
+    const current = clip.transition;
+    const locked = !!target.track?.locked;
+    const set = (patch: Partial<VideoClip>) => history.set(patchClips(history.content.value, [clip.id], patch));
+    items.push(
+      { label: translate(transitionLabels[current.kind]), disabled: true },
+      "sep",
+      { label: translate("转场类型"), disabled: locked, submenu: transitionKinds.map(kind => ({ label: translate(transitionLabels[kind]), checked: kind === current.kind, onClick: () => set(withTransition(clip, kind)) })) },
+      { label: translate("时长"), disabled: locked, submenu: [0.3, 0.5, 0.8, 1, 1.5, 2].map(seconds => ({ label: t`${seconds} 秒`, checked: Math.abs(current.duration - seconds) < 1e-3, onClick: () => set({ transition: { ...current, duration: seconds } }) })) },
+      ...(transitionDirected.includes(current.kind) ? [{ label: translate("方向"), disabled: locked, submenu: directions.map(direction => ({ label: translate(directionLabels[direction]), checked: (current.direction ?? "left") === direction, onClick: () => set({ transition: { ...current, direction } }) })) }] : []),
+      "sep",
+      { label: translate("删除转场"), hint: translate("改回硬切"), danger: true, disabled: locked, onClick: () => set({ transition: undefined }) },
+    );
   } else if (target.item) {
     const ids = selection.value.includes(target.item) ? selection.value : [target.item];
     const clip = doc.value.clips.find(item => item.id === target.item);
@@ -1617,7 +1635,7 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
       { label: translate("从画布挑选素材…"), hint: translate("放入源监视器"), onClick: () => { canvasPickerVisible.value = true; } },
     );
   }
-  if (target.track && !target.item) {
+  if (target.track && !target.item && !target.transition) {
     const track = target.track;
     items.push(
       "sep",

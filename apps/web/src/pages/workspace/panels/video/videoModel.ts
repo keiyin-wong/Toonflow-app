@@ -896,6 +896,15 @@ export const transitionSeconds: Record<VideoTransitionKind, number> = {
 };
 /** 有方向的转场。 */
 export const transitionDirected: VideoTransitionKind[] = ["whip", "push", "slide", "wipe", "softWipe", "lineWipe"];
+/** 切换转场类型：沿用已设置的时长（否则用该类型默认时长），有方向的类型带方向。 */
+export function withTransition(clip: VideoClip, kind: VideoTransitionKind | "cut"): Partial<VideoClip> {
+  return {
+    transition: kind === "cut" ? undefined : {
+      kind, duration: clip.transition?.duration ?? transitionSeconds[kind],
+      ...(transitionDirected.includes(kind) && { direction: clip.transition?.direction ?? "left" }),
+    },
+  };
+}
 /** 闪色转场的默认颜色（暖橙）。 */
 export const dipColorDefault = "#f26124";
 /** 闪色类转场的颜色。 */

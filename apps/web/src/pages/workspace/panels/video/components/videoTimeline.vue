@@ -47,10 +47,10 @@
             <div v-for="clip in doc.clips.filter(item => item.track === track.id)" :key="clip.id" class="timelineClip" :class="[track.kind, clip.kind, { selected: isSelected(clip.id), muted: clip.muted, hiddenItem: clip.hidden }]"
               :style="{ left: `${places.get(clip.id)!.start * pps}px`, width: `${clipWidth(clip.id)}px` }" :title="clipTitle(clip)"
               @pointerdown="startMove($event, clip.id, !!track.locked)" @contextmenu.stop.prevent="openMenu($event, clip.id, track)">
-              <span v-if="places.get(clip.id)!.into" class="clipTransition" :style="{ width: `${places.get(clip.id)!.into!.d * pps}px` }" :title="`${transitionNames[places.get(clip.id)!.into!.kind]} ${places.get(clip.id)!.into!.d.toFixed(2)}s`" />
               <clipFilmstrip v-if="track.kind === 'video' && clip.kind !== 'effect' && clipWidth(clip.id) > 12" :clip="clip" :left="places.get(clip.id)!.start * pps" :width="clipWidth(clip.id)" :height="rowHeight(track) - 6" :pps="pps" />
               <clipWaveform v-if="track.kind === 'audio' && clipWidth(clip.id) > 8" :clip="clip" :left="places.get(clip.id)!.start * pps" :width="clipWidth(clip.id)" />
-              <span class="clipName">{{ clipLabel(clip) }}</span>
+              <span v-if="places.get(clip.id)!.into" class="clipTransition" :style="{ width: `${places.get(clip.id)!.into!.d * pps}px` }" />
+              <span class="clipName" :style="places.get(clip.id)!.into && { paddingLeft: `${places.get(clip.id)!.into!.d * pps + 6}px` }">{{ clipLabel(clip) }}</span>
               <span v-if="clip.kind !== 'effect' && hasFx(clip)" class="clipFx" title="已添加效果">fx</span>
               <span v-for="key in keyTimes(clip).filter(value => value <= places.get(clip.id)!.end - places.get(clip.id)!.start + 1e-3)" :key="key" class="clipKey" :style="{ left: `${key * pps}px` }"
                 :title="keyTitle(places.get(clip.id)!.start + key)" @pointerdown.stop="emit('seek', places.get(clip.id)!.start + key)" />
@@ -59,6 +59,13 @@
                 <div class="clipEdge end" @pointerdown="startTrim($event, clip.id, 'end', places.get(clip.id)!.end)" />
               </template>
             </div>
+            <!-- 转场标记放在轨道上、切点正中，不被片段裁切；片段太窄时只显示图标。 -->
+            <button v-for="clip in doc.clips.filter(item => item.track === track.id && places.get(item.id)!.into)" :key="`transition-${clip.id}`" class="transitionBadge"
+              :style="{ left: `${(places.get(clip.id)!.start + places.get(clip.id)!.into!.d / 2) * pps}px` }" :title="transitionTitle(clip)"
+              @pointerdown.stop @click.stop="emit('select', [clip.id])" @contextmenu.stop.prevent="openTransitionMenu($event, clip.id, track)">
+              <span aria-hidden="true">⇄</span>
+              <span v-if="clipWidth(clip.id) >= 90" class="transitionName">{{ translate(transitionLabels[places.get(clip.id)!.into!.kind]) }}</span>
+            </button>
           </template>
           <span v-if="!doc.clips.some(clip => clip.track === track.id) && !doc.texts.some(text => text.track === track.id)" class="trackHint">{{ trackHint(track) }}</span>
           <div v-if="dropAt?.track === track.id && dropX !== null" class="dropLine" :style="{ left: `${dropX}px` }" />
@@ -87,7 +94,8 @@ import { IconEye, IconEyeOff, IconLock, IconLockOpen, IconVolume, IconVolumeOff 
 import type { VideoClip, VideoDoc, VideoTrack } from "../types";
 import type { History } from "../useHistory";
 import { assetDragType, onlineMusicDragType, sourceDragType } from "../sourceEdit";
-import { docLength, fits, insertIndex, keyTimes, patchTexts, patchTracks, placeAll, placeClip, rulerSteps, snap, snapPoints, timecode, transitionNames, trim } from "../timeline";
+import { docLength, fits, insertIndex, keyTimes, patchTexts, patchTracks, placeAll, placeClip, rulerSteps, snap, snapPoints, timecode, trim } from "../timeline";
+import { directionLabels, transitionLabels } from "../labels";
 import liveTime from "./liveTime.vue";
 import timelinePlayhead from "./timelinePlayhead.vue";
 import clipFilmstrip from "./clipFilmstrip.vue";
@@ -95,7 +103,8 @@ import clipWaveform from "./clipWaveform.vue";
 
 /** 节目入点与出点（I / O）：提升、提取、循环与导出区间。 */
 export interface ProgramRange { in: number | null; out: number | null }
-export type MenuTarget = { item?: string; track?: VideoTrack; marker?: string };
+/** `transition`：右键的是该片段入场转场的标记。 */
+export type MenuTarget = { item?: string; track?: VideoTrack; marker?: string; transition?: string };
 
 const props = defineProps<{
   history: History<VideoDoc>;
@@ -385,6 +394,17 @@ function openMenu(event: MouseEvent, id: string, track: VideoTrack) {
   if (!isSelected(id)) emit("select", [id]);
   emit("menu", event, { item: id, track }, timeAt(event.clientX));
 }
+function openTransitionMenu(event: MouseEvent, id: string, track: VideoTrack) {
+  emit("select", [id]);
+  emit("menu", event, { transition: id, track }, timeAt(event.clientX));
+}
+/** 转场标记的提示：类型、方向、实际时长（相邻片段不够长时比设置的短）。 */
+function transitionTitle(clip: VideoClip) {
+  const into = places.value.get(clip.id)!.into!;
+  const name = translate(transitionLabels[into.kind]);
+  const direction = into.dir ? ` · ${translate(directionLabels[into.dir])}` : "";
+  return t`${name}${direction} · ${into.d.toFixed(2)} 秒\n点击选中后一片段 · 右键修改或删除`;
+}
 
 const ticks = computed(() => {
   const { step, label } = rulerSteps(props.pps);
@@ -538,6 +558,31 @@ defineExpose({ fit: () => (scroller.value?.clientWidth ?? 800), minPps, maxPps }
 
     .trackHint { position: absolute; left: 8px; top: 50%; color: var(--el-text-color-placeholder); font-size: 11px; transform: translateY(-50%); pointer-events: none; }
     .dropLine { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--el-color-primary); pointer-events: none; }
+    .transitionBadge {
+      position: absolute;
+      top: 50%;
+      z-index: 6;
+      display: flex;
+      gap: 3px;
+      align-items: center;
+      max-width: 160px;
+      height: 18px;
+      padding: 0 5px;
+      border: 1px solid #8aa0e0;
+      border-radius: 4px;
+      background: #3a3f52;
+      box-shadow: 0 1px 4px #0008;
+      color: #d8e4ff;
+      font-size: 10px;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transform: translate(-50%, -50%);
+
+      &:hover { border-color: #b0c4ff; background: #4a5270; }
+
+      .transitionName { overflow: hidden; text-overflow: ellipsis; }
+    }
   }
 
   .timelineClip {
@@ -566,7 +611,8 @@ defineExpose({ fit: () => (scroller.value?.clientWidth ?? 800), minPps, maxPps }
     .clipWave { position: absolute; inset: 0; width: 100%; height: 100%; fill: #ffffffa6; }
     .clipName { position: relative; display: block; padding: 2px 6px; overflow: hidden; font-size: 11px; text-overflow: ellipsis; text-shadow: 0 1px 2px #0009; white-space: nowrap; }
     .clipFx { position: absolute; right: 6px; top: 2px; padding: 0 3px; border-radius: 3px; background: #0006; font-size: 10px; }
-    .clipTransition { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #ffffff66, transparent); pointer-events: none; }
+    // 转场：与上一片段重叠的部分画斜纹，正中是写着转场名称的标记（太窄时只有图标）。
+    .clipTransition { position: absolute; left: 0; top: 0; bottom: 0; z-index: 1; box-sizing: border-box; border-right: 1px dashed #ffffffb3; background: repeating-linear-gradient(135deg, #ffffff40 0 4px, #0000004d 4px 8px); pointer-events: none; }
     .clipKey { position: absolute; bottom: 3px; width: 7px; height: 7px; margin-left: -3px; background: #ffd43b; transform: rotate(45deg); cursor: pointer; }
     .clipEdge { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
     .clipEdge.start { left: 0; }

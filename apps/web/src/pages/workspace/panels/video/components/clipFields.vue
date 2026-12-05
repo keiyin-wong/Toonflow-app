@@ -115,7 +115,7 @@ import type { VideoBlend, VideoClip, VideoDirection, VideoDoc, VideoKeyProp, Vid
 import type { History } from "../useHistory";
 import { blendLabels, directionLabels, fitLabels, kenBurnsLabels, transitionLabels } from "../labels";
 import { lookOf } from "../presets";
-import { blends, centreAt, clipLength, directions, isKeyed, minSeconds, patchClips, placeAll, propAt, sequence, setProp, tidyKeys, timecode, transitionDirected, transitionKinds, transitionSeconds } from "../timeline";
+import { blends, centreAt, clipLength, directions, isKeyed, minSeconds, patchClips, placeAll, propAt, sequence, setProp, tidyKeys, timecode, transitionDirected, transitionKinds, withTransition } from "../timeline";
 import { dipColorDefault } from "../videoModel";
 import fieldRow from "./fieldRow.vue";
 import inspectorSection from "./inspectorSection.vue";
@@ -190,13 +190,4 @@ const kenBurnsPresets: Record<string, VideoClip["kenBurns"] | null> = {
 const kenBurnsName = computed(() => Object.entries(kenBurnsPresets).find(([, preset]) => JSON.stringify(preset ?? null) === JSON.stringify(props.clip.kenBurns ?? null))?.[0] ?? "custom");
 const kenBurnsOptions = computed(() => [...Object.keys(kenBurnsPresets), ...(kenBurnsName.value === "custom" ? ["custom"] : [])].map(name => ({ value: name, label: translate(kenBurnsLabels[name]!) })));
 
-/** 切换转场类型：沿用已设置的时长（否则用该类型默认时长），有方向的类型带方向。 */
-function withTransition(clip: VideoClip, kind: VideoTransitionKind | "cut"): Partial<VideoClip> {
-  return {
-    transition: kind === "cut" ? undefined : {
-      kind, duration: clip.transition?.duration ?? transitionSeconds[kind],
-      ...(transitionDirected.includes(kind) && { direction: clip.transition?.direction ?? "left" }),
-    },
-  };
-}
 </script>

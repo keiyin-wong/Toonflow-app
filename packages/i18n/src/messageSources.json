@@ -306,7 +306,8 @@
   ],
   "{0} 秒": [
     "apps/web/src/components/agent/conversation/messageList.vue",
-    "apps/web/src/components/settings/panels/account/taskRecords.vue"
+    "apps/web/src/components/settings/panels/account/taskRecords.vue",
+    "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "正在下方编辑": [
     "apps/web/src/components/agent/conversation/messageList.vue"
@@ -8590,7 +8591,8 @@
     "apps/web/src/pages/workspace/panels/video/components/clipFields.vue",
     "apps/web/src/pages/workspace/panels/video/components/effectFields.vue",
     "apps/web/src/pages/workspace/panels/video/components/templateFields.vue",
-    "apps/web/src/pages/workspace/panels/video/components/textFields.vue"
+    "apps/web/src/pages/workspace/panels/video/components/textFields.vue",
+    "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "自动": [
     "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue",
@@ -8599,7 +8601,8 @@
   "方向": [
     "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue",
     "apps/web/src/pages/workspace/panels/video/components/clipFields.vue",
-    "apps/web/src/pages/workspace/panels/video/components/effectFields.vue"
+    "apps/web/src/pages/workspace/panels/video/components/effectFields.vue",
+    "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "✂️ 硬切（无转场）": [
     "apps/web/src/pages/workspace/panels/video/components/assetsPanel.vue"
@@ -9718,6 +9721,9 @@
   "＋ 文字": [
     "apps/web/src/pages/workspace/panels/video/components/videoTimeline.vue"
   ],
+  "{0}{1} · {2} 秒\n点击选中后一片段 · 右键修改或删除": [
+    "apps/web/src/pages/workspace/panels/video/components/videoTimeline.vue"
+  ],
   "{0} · {1} 秒 · 改变此轨之下的所有画面": [
     "apps/web/src/pages/workspace/panels/video/components/videoTimeline.vue"
   ],
@@ -10133,6 +10139,15 @@
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "删除标记": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "转场类型": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "删除转场": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "改回硬切": [
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "在源监视器打开": [
