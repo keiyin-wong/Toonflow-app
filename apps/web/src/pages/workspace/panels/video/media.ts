@@ -5,7 +5,7 @@ import axios from "axios";
 import { createBrowserFfmpeg, type BrowserFfmpegCommand, type BrowserFfmpegFactory, type FfprobeData } from "@toonflow/ffmpeg/browser";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { blankPng, measureText, textPng } from "./captions";
-import { karaokeStates } from "./videoModel";
+import { karaokeStates, placeAll } from "./videoModel";
 import { preloadTemplate, templateRuns } from "./phoneUi";
 import type { GrayFrames } from "./reframe";
 import type { RgbFrames } from "./colorMatch";
@@ -14,7 +14,7 @@ import { docToJianying, type SourceInfo } from "./jianying";
 import { separateFile } from "./separation";
 import { qaAudioFilter, qaReport, qaVideoFilter, type QaReport } from "./exportQa";
 import { maskPng } from "./masks";
-import { exportPlan, type AssetFiles, type PlanOptions } from "./exportPlan";
+import { exportPlan, frameWindow, type AssetFiles, type PlanOptions } from "./exportPlan";
 import type { VideoClip, VideoDoc, VideoStrip } from "./types";
 import type { Samples, Span } from "./audioAnalysis";
 import { normalizeScenes, parseSceneScores, sceneThreshold, type SceneChange, type SceneOptions } from "./scenes";
@@ -471,6 +471,10 @@ export function createMedia(directory: string) {
     const assets: AssetFiles = { masks: {}, texts: {}, boxes: {} };
     let index = 0;
     const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+    // 单帧只准备该时刻附近会出现的文字、蒙版与 LUT；逐词高亮与手机界面只画当时那一张。
+    const peek = options.frameAt !== undefined ? frameWindow(full, options.frameAt) : null;
+    const shown = (start: number, end: number) => !peek || (end > peek.start && start < peek.end);
+    const places = placeAll(full);
     const blank = `${folder}/blank.png`;
     let blankWritten = false;
     const writeBlank = async () => {
@@ -479,6 +483,18 @@ export function createMedia(directory: string) {
     };
     for (const text of full.texts) {
       signal?.throwIfAborted();
+      if (!shown(text.start, text.start + text.duration)) continue;
+      if (peek && text.template && !text.hidden) {
+        await preloadTemplate(text.template);
+        const local = peek.at - text.start;
+        const run = templateRuns(text.template, text.duration, full.fps).find(item => local < item.end);
+        const image = run && (await textPng(text, full.width, full.height, 0, run.start));
+        if (!image) continue;
+        const path = `${folder}/text-${index++}.png`;
+        await files.write(path, image);
+        assets.texts[text.id] = path;
+        continue;
+      }
       if (text.template && !text.hidden) {
         // 手机界面模板：状态相同的帧共用一张 PNG，按 concat 清单拼成透明画面流。
         await preloadTemplate(text.template);
@@ -505,14 +521,15 @@ export function createMedia(directory: string) {
         (assets.karaoke ??= {})[text.id] = list;
         continue;
       }
-      const png = await textPng(text, full.width, full.height);
+      const states = text.karaoke?.marks.length ? karaokeStates(text) : [];
+      const lit = peek && states.length > 1 ? states.find(state => peek.at < state.end)?.lit ?? 0 : 0;
+      const png = await textPng(text, full.width, full.height, lit);
       if (!png) continue;
       const path = `${folder}/text-${index++}.png`;
       await files.write(path, png);
       assets.texts[text.id] = path;
       if (text.wipeIn || text.wipeOut) assets.boxes[text.id] = measureText(text, full.width, full.height);
-      const states = text.karaoke?.marks.length ? karaokeStates(text) : [];
-      if (states.length > 1) {
+      if (!peek && states.length > 1) {
         // 逐词高亮：每个阶段一张 PNG，用 concat 清单按时长拼成一条透明画面流（清单内路径相对清单所在目录）。
         await writeBlank();
         const entries = text.start > 0 ? [`file '${name(blank)}'`, `duration ${text.start.toFixed(3)}`] : [];
@@ -532,7 +549,7 @@ export function createMedia(directory: string) {
     }
     index = 0;
     for (const clip of full.clips) {
-      if (!clip.lut || clip.kind === "audio" || clip.kind === "effect") continue;
+      if (!clip.lut || clip.kind === "audio" || clip.kind === "effect" || !shown(places.get(clip.id)!.start, places.get(clip.id)!.end)) continue;
       const lut = mixLut(await loadLut(clip.lut.src, path => files.readText(path)), clip.lut.amount ?? 1);
       const path = `${folder}/lut-${index++}.cube`;
       await files.write(path, cubeText(lut));
@@ -541,7 +558,7 @@ export function createMedia(directory: string) {
     index = 0;
     for (const clip of full.clips) {
       signal?.throwIfAborted();
-      if (!needsMask(clip)) continue;
+      if (!needsMask(clip) || !shown(places.get(clip.id)!.start, places.get(clip.id)!.end)) continue;
       const png = await maskPng(full, clip);
       if (!png) continue;
       const path = `${folder}/mask-${index++}.png`;
@@ -586,12 +603,11 @@ export function createMedia(directory: string) {
         if (mediaKind(path) === "video") command.seekInput(Math.max(0, time));
         await run(command, output, signal);
       } else {
-        const still = `${folder}/peek-${index}.png`;
+        // 渲染时直接缩小并输出 JPEG。
         await queueRender(async () => {
-          const { command } = await prepare(doc, { frameAt: time }, signal);
-          await run(command, still, signal);
+          const { command } = await prepare(doc, { frameAt: time, scale: Math.min(1, width / doc.width) }, signal);
+          await run(command.outputOptions(["-q:v", "4"]), output, signal);
         });
-        await run(factory(still).frames(1).videoFilters(scale).outputOptions(["-q:v", "4"]), output, signal);
       }
       const bytes = new Uint8Array(await files.read(output));
       let binary = "";

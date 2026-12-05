@@ -94,6 +94,12 @@ Agent/MCP 工具 `getVideoEditor`、`openVideoProject`、`editVideo`、`exportVi
   Toonflow 自带 Agent 实测（openchatcut-test 新建「短剧补充测试」）：findVideoHighlights 在合成素材里找到 15–20.5 秒的响亮段，highlightReel、safeZone、link / move / unlink、viewVideoFrames 全部成功；据其反馈 highlightReel / removeSilence 的 notes 增加被一并删除的文字与片段。
   面板实测：右键「分离音频」后两片段带 🔗，音频右键有「解除联动」，水印右键有「移进安全区」。未实测：鼠标拖动联动片段、带关键词的高光（本机未装 whisper）。
 
+- 2026-12-06：viewVideoFrames（及「导出当前帧」）提速。原单帧把 `-ss` 放在输出端，每张都从时间线 0 秒合成到该帧，且每张另跑一次 ffmpeg 转 JPEG。
+  现在单帧只渲染取帧时刻前 0.25 秒到后 0.25 秒（`frameWindow`）：窗口外的片段、文字、特效不进滤镜图，各输入跳到窗口起点（时间戳按跳转点换算回时间线秒），纯色与静态图片流移到窗口起点，末尾 `trim` 取帧；
+  prepare 只画该时刻出现的文字 / 蒙版 / LUT，逐词高亮与手机界面只画当时一张；查看画面渲染时直接缩小输出 JPEG。
+  实测（合成 58 秒 720×1280 时间线：倍速片段、淡化与推入转场、调色、Ken Burns、带蒙版与旋转关键帧的图片、抖动与缩放特效、字幕，8 个时间点）：旧 60 秒 → 新 1.9 秒，第 57.9 秒单张 17.6 秒 → 0.2 秒；
+  与旧渲染逐像素相同，只有 Ken Burns 片段相差不到一像素（zoompan 时钟，PSNR 35–44 dB，去掉 Ken Burns 后全部相同）。web 类型检查与构建通过。未实测：在运行中的应用里由 Agent 调用、逐词高亮与手机界面的单帧。
+
 ## 下一步建议
 
 1. 实测：重启 server、Ctrl+F5 后，转写一段口播（#7），生成「短剧大字 + 逐词高亮」字幕并导出 MP4，看质检结果。

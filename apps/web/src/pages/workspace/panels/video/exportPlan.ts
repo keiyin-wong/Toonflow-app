@@ -174,6 +174,16 @@ function textMotion(text: VideoText): { x: string; y: string } {
 /** 导出选项，或为渲染单帧指定 `frameAt`。 */
 export interface PlanOptions extends VideoExportOptions { frameAt?: number }
 
+/**
+ * 单帧只渲染 `frameAt` 前后的一小段 [start, end)（时间线秒，起点对齐帧格），各输入直接跳到这段，
+ * 不必从 0 秒合成到该帧；`at` 为实际取帧的时间。
+ */
+export function frameWindow(doc: VideoDoc, frameAt: number) {
+  const total = Math.max(docLength(doc), 1 / doc.fps);
+  const at = Math.max(0, Math.min(frameAt, total - 1 / doc.fps));
+  return { at, start: Math.max(0, Math.floor((at - 0.25) * doc.fps) / doc.fps), end: Math.min(total, at + 0.25) };
+}
+
 const crfByQuality = { high: 18, medium: 23, small: 28 } as const;
 
 /** '#ff9a3c' → [255, 154, 60]。 */
@@ -183,11 +193,11 @@ const rgbOf = (hex: string) => [1, 3, 5].map(index => parseInt(hex.slice(index, 
 function pictureFades(clip: VideoClip, place: Place): string[] {
   const filters: string[] = [];
   if (clip.fadeIn) filters.push(`fade=t=in:st=${n(place.start)}:d=${n(clip.fadeIn)}:alpha=1`);
-  if (clip.fadeOut) filters.push(`fade=t=out:st=${n(place.end - clip.fadeOut)}:d=${n(clip.fadeOut)}:alpha=1`);
+  if (clip.fadeOut) filters.push(`fade=t=out:st=${n(Math.max(0, place.end - clip.fadeOut))}:d=${n(clip.fadeOut)}:alpha=1`);
   const into = place.into && transitionStyle(place.into.kind);
   if (into === "fade") filters.push(`fade=t=in:st=${n(place.start)}:d=${n(place.into!.d)}:alpha=1`);
   else if (into === "dip") filters.push(`fade=t=in:st=${n(place.start + place.into!.d / 2)}:d=${n(place.into!.d / 2)}:color=${dipColor(place.into!)}`);
-  if (place.outOf && transitionStyle(place.outOf.kind) === "dip") filters.push(`fade=t=out:st=${n(place.end - place.outOf.d)}:d=${n(place.outOf.d / 2)}:color=${dipColor(place.outOf)}`);
+  if (place.outOf && transitionStyle(place.outOf.kind) === "dip") filters.push(`fade=t=out:st=${n(Math.max(0, place.end - place.outOf.d))}:d=${n(place.outOf.d / 2)}:color=${dipColor(place.outOf)}`);
   return filters;
 }
 
@@ -195,10 +205,12 @@ function pictureFades(clip: VideoClip, place: Place): string[] {
 function soundFades(clip: VideoClip, place: Place): string[] {
   const length = place.end - place.start;
   const filters: string[] = [];
+  // 片段比淡出短时 st 会是负数，FFmpeg 拒绝整张滤镜图（Result too large）；从 0 开始淡出。
+  const fadeOut = (lead: number, d: number) => `afade=t=out:st=${n(Math.max(0, length - lead))}:d=${n(Math.min(d, length))}`;
   if (clip.audioFadeIn) filters.push(`afade=t=in:st=0:d=${n(clip.audioFadeIn)}`);
-  if (clip.audioFadeOut) filters.push(`afade=t=out:st=${n(length - clip.audioFadeOut)}:d=${n(clip.audioFadeOut)}`);
+  if (clip.audioFadeOut) filters.push(fadeOut(clip.audioFadeOut, clip.audioFadeOut));
   if (place.into) filters.push(transitionStyle(place.into.kind) !== "dip" ? `afade=t=in:st=0:d=${n(place.into.d)}` : `afade=t=in:st=${n(place.into.d / 2)}:d=${n(place.into.d / 2)}`);
-  if (place.outOf) filters.push(transitionStyle(place.outOf.kind) !== "dip" ? `afade=t=out:st=${n(length - place.outOf.d)}:d=${n(place.outOf.d)}` : `afade=t=out:st=${n(length - place.outOf.d)}:d=${n(place.outOf.d / 2)}`);
+  if (place.outOf) filters.push(fadeOut(place.outOf.d, transitionStyle(place.outOf.kind) !== "dip" ? place.outOf.d : place.outOf.d / 2));
   return filters;
 }
 
@@ -235,8 +247,19 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
   const a = options.range ? Math.max(0, Math.min(options.range.start, total - 1 / fps)) : 0;
   const b = options.range ? Math.max(a + 1 / fps, Math.min(options.range.end, total)) : total;
   const ranged = a > 0 || b < total;
+  // 单帧：所有画面流从窗口起点开始（时间戳仍是时间线秒），窗口外的片段、文字与特效不参与。
+  const peek = format === "frame" ? frameWindow(doc, options.frameAt!) : null;
+  const from = peek?.start ?? 0;
+  const inWindow = (start: number, end: number) => !peek || (end > peek.start && start < peek.end);
+  /** 纯色画面流，覆盖成片（单帧时只覆盖窗口）。 */
+  const solid = (colour: string, w: number, h: number, pixelFormat: string) => peek
+    ? `color=c=${colour}:s=${w}x${h}:r=${fps}:d=${n(peek.end - peek.start)},setpts=PTS+${n(from)}/TB,format=${pixelFormat}`
+    : `color=c=${colour}:s=${w}x${h}:r=${fps}:d=${n(total)},format=${pixelFormat}`;
+  /** 静态图片输入：单帧时只取窗口长度，再移到窗口起点。 */
+  const stillInput = (path: string, start: number) => addInput(path, ["-loop", "1", "-framerate", String(fps), "-t", n(peek ? peek.end - start : total)]);
+  const stillShift = (start: number) => (peek ? `setpts=PTS+${n(start)}/TB,` : "");
   const inputs: PlanInput[] = [];
-  const graph: string[] = pictures ? [`color=c=${doc.background}:s=${W}x${H}:r=${fps}:d=${n(total)},format=yuv420p[base]`] : [];
+  const graph: string[] = pictures ? [`${solid(doc.background, W, H, "yuv420p")}[base]`] : [];
   const sounds: string[] = [];
   let comp = "base";
   let layer = 0;
@@ -251,7 +274,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
   const blendOver = (stream: string, mode: VideoBlend, x: string, y: string, enable: string) => {
     const [name, neutral] = blendFilters[mode]!;
     const id = `B${layer}`;
-    graph.push(`color=c=${neutral}:s=${W}x${H}:r=${fps}:d=${n(total)},format=yuva420p[${id}n]`);
+    graph.push(`${solid(neutral, W, H, "yuva420p")}[${id}n]`);
     graph.push(`[${id}n][${stream}]overlay=x='${x}':y='${y}':enable='${enable}':eof_action=pass,format=gbrp[${id}l]`);
     graph.push(`[${comp}]format=gbrp[${id}b]`);
     const next = `L${layer++}`;
@@ -259,9 +282,12 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     comp = next;
   };
 
-  const clipInput = (clip: VideoClip) => clip.kind === "image"
-    ? addInput(clip.src, ["-loop", "1", "-framerate", String(fps), "-t", n(clipLength(clip))])
-    : addInput(clip.src, ["-ss", n(clip.in), "-t", n(clip.out - clip.in)]);
+  /** 片段的输入，跳过片段开头 `skip` 秒（时间线秒，单帧时跳到窗口起点）。 */
+  const clipInput = (clip: VideoClip, skip = 0) => clip.kind === "image"
+    ? addInput(clip.src, ["-loop", "1", "-framerate", String(fps), "-t", n(clipLength(clip) - skip)])
+    : addInput(clip.src, ["-ss", n(seekOf(clip, skip)), "-t", n(clip.out - seekOf(clip, skip))]);
+  /** 视频输入跳转到的源文件秒（按写进命令的精度）。 */
+  const seekOf = (clip: VideoClip, skip: number) => Number(n(clip.in + skip * (clip.speed ?? 1)));
 
   // 画面，从后到前。
   for (const track of videoTracksBackToFront(doc)) {
@@ -274,8 +300,10 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
       const speed = clip.kind === "image" ? 1 : clip.speed ?? 1;
       const heard = sound && clip.kind === "video" && !muted && !clip.muted && (isKeyed(clip, "volume") || (clip.volume ?? 1) > 0) && hasAudio(clip);
       const drawn = pictures && visible && !clip.hidden;
-      if (!heard && !drawn) continue;
-      const input = clipInput(clip);
+      if ((!heard && !drawn) || !inWindow(place.start, place.end)) continue;
+      // 画面在时间线上的第一帧：通常是片段起点，单帧时不早于窗口起点。
+      const origin = Math.max(place.start, from);
+      const input = clipInput(clip, origin - place.start);
       if (heard) sounds.push(soundChain(clip, place, input, speed));
       if (!drawn) continue;
       const id = `c${input}`;
@@ -288,7 +316,12 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
       const shift = shiftExpr(place);
       const reveal = revealExpr(place);
       const enable = `between(t,${n(visibleFrom)},${n(place.end)})`;
-      const timing = `setpts=(PTS-STARTPTS)/${n(speed)}+${n(place.start)}/TB,fps=${fps}`;
+      // 跳进片段中间时保留输入跳转后的时间戳（相对跳转点，首帧未必恰在跳转点上），按跳转点换算回时间线秒（微秒精度，
+      // 否则倍速片段两帧之间的取舍会变）；帧格从 origin 起，起点缺帧时补首帧。
+      const seekTimeline = clip.kind === "image" ? origin : place.start + (seekOf(clip, origin - place.start) - clip.in) / speed;
+      const timing = origin > place.start
+        ? `setpts=PTS/${n(speed)}+${seekTimeline.toFixed(6)}/TB,fps=${fps}:start_time=${n(origin)}`
+        : `setpts=(PTS-STARTPTS)/${n(speed)}+${n(origin)}/TB,fps=${fps}`;
       const fades = pictureFades(clip, place);
       const pre = [timing, ...colorFilters(clip, assets.luts?.[clip.id])].join(",");
       if (clip.fit === "blur") {
@@ -304,7 +337,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
         const focusX = lerp(from.x, to.x, place, "it");
         const focusY = lerp(from.y, to.y, place, "it");
         // 先放大避免 zoompan 整像素步进抖动；zoompan 会重置时钟，需要还原。
-        chain.push(`scale=${box.w * 2}:${box.h * 2}`, `zoompan=z='${zoom}':x='clip(${focusX}*iw-iw/zoom/2,0,iw-iw/zoom)':y='clip(${focusY}*ih-ih/zoom/2,0,ih-ih/zoom)':d=1:s=${box.w}x${box.h}:fps=${fps}`, `setpts=PTS-STARTPTS+${n(place.start)}/TB`);
+        chain.push(`scale=${box.w * 2}:${box.h * 2}`, `zoompan=z='${zoom}':x='clip(${focusX}*iw-iw/zoom/2,0,iw-iw/zoom)':y='clip(${focusY}*ih-ih/zoom/2,0,ih-ih/zoom)':d=1:s=${box.w}x${box.h}:fps=${fps}`, `setpts=PTS-STARTPTS+${n(origin)}/TB`);
       } else chain.push(`scale=${box.w}:${box.h}`);
       chain.push("format=yuva420p");
       // CSS blur() 以画面像素计，片段定尺寸后再模糊。
@@ -312,8 +345,8 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
       let stream = `${id}s`;
       graph.push(`[${id}m]${chain.join(",")}[${stream}]`);
       if (needsMask(clip) && assets.masks[clip.id]) {
-        const mask = addInput(assets.masks[clip.id]!, ["-loop", "1", "-framerate", String(fps), "-t", n(total)]);
-        graph.push(`[${mask}:v]format=gray,scale=${box.w}:${box.h}[${id}k]`, `[${stream}][${id}k]alphamerge[${id}a]`);
+        const mask = stillInput(assets.masks[clip.id]!, origin);
+        graph.push(`[${mask}:v]${stillShift(origin)}format=gray,scale=${box.w}:${box.h}[${id}k]`, `[${stream}][${id}k]alphamerge[${id}a]`);
         stream = `${id}a`;
       }
       const post: string[] = [];
@@ -370,11 +403,12 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     if (track.hidden || !shownTrack(track.id)) continue;
     for (const text of doc.texts.filter(item => item.track === track.id)) {
       const file = assets.texts[text.id];
-      if (!file || text.start >= total) continue;
-      const list = assets.karaoke?.[text.id];
-      const input = list ? addInput(list, ["-f", "concat", "-safe", "0"]) : addInput(file, ["-loop", "1", "-framerate", String(fps), "-t", n(total)]);
+      if (!file || text.start >= total || !inWindow(text.start, text.start + text.duration)) continue;
+      // 逐词高亮清单从 0 秒起；单帧时由调用方只给出该时刻那一张图。
+      const list = peek ? undefined : assets.karaoke?.[text.id];
+      const input = list ? addInput(list, ["-f", "concat", "-safe", "0"]) : stillInput(file, from);
       const fades = [text.fadeIn && `fade=t=in:st=${n(text.start)}:d=${n(text.fadeIn)}:alpha=1`, text.fadeOut && `fade=t=out:st=${n(text.start + text.duration - text.fadeOut)}:d=${n(text.fadeOut)}:alpha=1`].filter(Boolean);
-      graph.push(`[${input}:v]${list ? `fps=${fps},` : ""}format=yuva420p${fades.length ? "," + fades.join(",") : ""}[t${input}]`);
+      graph.push(`[${input}:v]${list ? `fps=${fps},` : stillShift(from)}format=yuva420p${fades.length ? "," + fades.join(",") : ""}[t${input}]`);
       const motion = textMotion(text);
       const shown = `between(t,${n(text.start)},${n(text.start + text.duration)})`;
       const box = assets.boxes[text.id];
@@ -406,6 +440,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
   }
   if (pictures) {
     const tail: string[] = [];
+    if (peek) tail.push(`trim=start=${n(peek.at)}`);
     if (ranged) tail.push(`trim=start=${n(a)}:end=${n(b)}`, "setpts=PTS-STARTPTS");
     const scale = Math.min(1, Math.max(0.1, options.scale ?? 1));
     if (scale < 1) tail.push(`scale=${Math.max(2, Math.round((W * scale) / 2) * 2)}:${Math.max(2, Math.round((H * scale) / 2) * 2)}`);
@@ -417,7 +452,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
 
   const length = b - a;
   const outputOptions = format === "frame"
-    ? ["-map", "[vout]", "-ss", n(Math.min(options.frameAt!, total - 1 / fps)), "-frames:v", "1", "-update", "1"]
+    ? ["-map", "[vout]", "-frames:v", "1", "-update", "1"]
     : format === "gif"
       ? ["-map", "[vout]", "-loop", "0", "-t", n(length)]
       : format === "mp3"
@@ -430,6 +465,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
 
   /** 把特效片段（公式见 videoModel.ts 特效部分）在其起止时间内应用到目前合成的画面上。 */
   function applyEffect(clip: VideoClip, place: Place) {
+    if (!inWindow(place.start, place.end)) return;
     const effect = clip.effect!;
     const amount = effect.amount;
     const D = Math.max(1e-6, place.end - place.start);
@@ -438,7 +474,6 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     const sines = (waves: readonly (readonly [number, number, number])[], v = "t") => waves.map(([weight, frequency, phase]) => `${n(weight)}*sin(2*PI*${n(frequency)}*${tau(v)}+${n(phase)})`).join("+");
     const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
     const grid = fxGrid(doc);
-    const solid = (colour: string, w: number, h: number, pixelFormat: string) => `color=c=${colour}:s=${w}x${h}:r=${fps}:d=${n(total)},format=${pixelFormat}`;
 
     // 画面本身：片段调色与模糊，以及该类型自带的模糊或抖动。
     const look = effect.kind === "oldFilm" ? { ...clip, sepia: Math.min(1, (clip.sepia ?? 0) + oldFilmLook.sepia * amount) } : clip;
@@ -526,7 +561,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     /** 在截取到特效时段的画面副本上应用 `filters`，期间替代原画面（用于自带时钟的滤镜）。 */
     function windowed(filters: string[]) {
       const id = `E${layer}`;
-      graph.push(`[${comp}]split[${id}a][${id}b]`, `[${id}b]trim=start=${n(Math.max(0, place.start))}:end=${n(place.end)},${filters.join(",")},setpts=PTS-STARTPTS+${n(Math.max(0, place.start))}/TB[${id}c]`);
+      graph.push(`[${comp}]split[${id}a][${id}b]`, `[${id}b]trim=start=${n(Math.max(0, place.start))}:end=${n(place.end)},${filters.join(",")},setpts=PTS-STARTPTS+${n(Math.max(from, place.start))}/TB[${id}c]`);
       const next = `L${layer++}`;
       graph.push(`[${id}a][${id}c]overlay=enable='${on}':eof_action=pass[${next}]`);
       comp = next;
