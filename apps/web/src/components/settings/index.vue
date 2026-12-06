@@ -59,6 +59,7 @@ import {
   IconNetwork,
   IconUserCircle,
   IconUsersGroup,
+  IconShare,
 } from "@tabler/icons-vue";
 
 const allSettingsPanels = [
@@ -81,6 +82,7 @@ const allSettingsPanels = [
   },
   { id: "mcp", label: "MCP", icon: IconPlugConnected, groupLabel: "通讯", component: defineAsyncComponent(() => import("./panels/mcp/index.vue")) },
   { id: "network", label: "网络设置", icon: IconNetwork, component: defineAsyncComponent(() => import("./panels/network/index.vue")) },
+  { id: "share", label: "工作区与共享", icon: IconShare, component: defineAsyncComponent(() => import("./panels/share/index.vue")) },
   ...(!isMobile
     ? [{ id: "deviceLink", label: "设备互联", icon: IconDevices, component: defineAsyncComponent(() => import("./panels/deviceLink/index.vue")) }]
     : []),
@@ -98,7 +100,7 @@ const allSettingsPanels = [
 const publicAccountPanel = { ...allSettingsPanels[0]!, get label() { return translate("账号"); } };
 const settingsPanels = computed(() => allSettingsPanels.filter(item => {
   if (publicWeb.value && currentUser.value?.role === "user") return ["account", "general", "about"].includes(item.id);
-  if (publicWeb.value && ["multiTenant", "deviceLink", "network", "mcp", "developer", "pluginMarket"].includes(item.id)) return false;
+  if (publicWeb.value && ["multiTenant", "deviceLink", "network", "share", "mcp", "developer", "pluginMarket"].includes(item.id)) return false;
   return !multiTenantEnabled.value || !["languageModel", "mediaModel", "developer"].includes(item.id);
 }).map(item => publicWeb.value && item.id === "account" ? publicAccountPanel : item));
 const activePanel = shallowRef(settingsPanels.value[0]!);

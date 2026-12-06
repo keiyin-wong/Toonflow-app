@@ -9,6 +9,22 @@ export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" |
 const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-toonflow-workspace": "1" } });
 registerApiLanguage(client);
 const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number }>();
+export type WorkspaceChange = { type: "write"; directory: string; path: string; content?: string } | { type: "rename"; directory: string; path: string; target: string } | { type: "remove"; directory: string; path: string };
+const changeListeners = new Set<(change: WorkspaceChange) => void>();
+/** 页面经本模块写入、改名、删除工作区文件后通知（共享项目据此同步）。 */
+export function onWorkspaceChange(listener: (change: WorkspaceChange) => void) {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+function notifyChange(change: WorkspaceChange) {
+  for (const listener of changeListeners) {
+    try { listener(change); } catch (error) { console.error(error); }
+  }
+}
+/** 文件被页面以外的途径替换后（如共享下载），丢弃缓存的预览地址。 */
+export function invalidateWorkspaceUrls(directory: string, path: string) {
+  invalidateUrls(directory, path);
+}
 
 function cachePath(path: string) {
   return path.replaceAll("\\", "/").split("/").filter(part => part && part !== ".").join("/").toLowerCase();
@@ -43,7 +59,9 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   async function importImage(url: string) {
-    const { data } = await client.post<{ data: { path: string; mimeType: string } }>("/importImage", { directory: getDirectory(), url });
+    const directory = getDirectory();
+    const { data } = await client.post<{ data: { path: string; mimeType: string } }>("/importImage", { directory, url });
+    notifyChange({ type: "write", directory, path: data.data.path });
     return data.data;
   }
 
@@ -120,6 +138,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
       headers: { "Content-Type": "application/octet-stream" },
     });
     invalidateUrls(directory, path);
+    notifyChange({ type: "write", directory, path, content: text });
     return data.data.revision;
   }
 
@@ -127,6 +146,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const directory = getDirectory();
     await client.put("/write", content, { params: { directory, path, exclusive }, signal, headers: { "Content-Type": "application/octet-stream" } });
     invalidateUrls(directory, path);
+    notifyChange({ type: "write", directory, path, content: typeof content === "string" ? content : undefined });
   }
 
   function writeJson(path: string, data: unknown, exclusive = false) {
@@ -138,12 +158,14 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     await client.post("/rename", { directory, path, target });
     invalidateUrls(directory, path);
     invalidateUrls(directory, target);
+    notifyChange({ type: "rename", directory, path, target });
   }
 
   async function copy(path: string, target: string) {
     const directory = getDirectory();
     await client.post("/copy", { directory, path, target });
     invalidateUrls(directory, target);
+    notifyChange({ type: "write", directory, path: target });
   }
 
   async function reveal(path: string) {
@@ -156,6 +178,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const directory = getDirectory();
     await client.delete("/remove", { data: { directory, path, recursive } });
     invalidateUrls(directory, path);
+    notifyChange({ type: "remove", directory, path });
   }
 
   async function mkdir(path: string) {

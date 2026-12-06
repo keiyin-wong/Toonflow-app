@@ -1,0 +1,499 @@
+// 共享项目的实时会话：连接共享服务器，同步结构文档（画布、剪辑工程）的条目，转发在线状态，触发文件推送与下载。
+// 每个文档保存「服务器确认的条目」和「自己尚未确认的改动」，显示两者合并的结果；自己的改动经服务器回传后才清掉，
+// 因此所有人最终一致，同一条目以服务器最后收到的为准。见 docs/sharedProjects.md。
+import { ref, shallowRef } from "vue";
+import useWorkspaceFiles, { invalidateWorkspaceUrls, onWorkspaceChange, type WorkspaceChange } from "@/lib/workspaceFiles";
+import { colorOf, errorText, hostRequest, markerName, pullFiles, pushFiles, shareSettings, startSync, type ShareMarker } from "./api";
+import { decode, diff, encode, filePaths, type Entries, type Op } from "./entries";
+
+export type DocKind = "canvas" | "video";
+export type PresenceState = { doc?: string; panel?: DocKind; selection?: string[]; agent?: boolean };
+export type Peer = { clientId: string; name: string; color: string; state: PresenceState | null };
+export type DocAdapter = {
+  /** 把合并后的整份文档应用到面板（远端改动、连接后的服务器版本）。 */
+  apply(doc: Record<string, unknown>): void;
+  /** 引用的文件下载到本机后通知，面板据此刷新预览。 */
+  filesArrived?(paths: string[]): void;
+  /** 文档被别人删除。 */
+  removed?(): void;
+  /** 面板当前内容；连接后服务器还没有这个文档时（新建的画布、工程）用它加入共享。 */
+  snapshot?(): Record<string, unknown>;
+};
+type JoinResult = { clientId: string; token: string; name: string; docs: Record<string, Record<string, string>>; peers: Peer[] };
+type DocState = { confirmed: Entries; pending: Map<string, { v: string | null; seq: number }>; kind?: DocKind };
+type ShareEvent =
+  | { type: "ops"; doc: string; ops: Op[]; from: string; seq: number }
+  | { type: "docRemoved"; doc: string; from: string }
+  | { type: "docRenamed"; from: string; to: string; by: string }
+  | { type: "fileChanged"; path: string; from?: string }
+  | { type: "presence"; clientId: string; name: string; color: string; state: PresenceState | null }
+  | { type: "leave"; clientId: string }
+  | { type: "projectRemoved" };
+
+const canvasRuntime = new Set(["selected", "dragging", "resizing", "initialized", "computedPosition", "handleBounds", "dimensions", "isParent", "events", "sourceNode", "targetNode", "sourceX", "sourceY", "targetX", "targetY"]);
+/** 不同步的运行态：选中、拖动中、测量结果；画布视角各看各的。 */
+export function encodeDoc(kind: DocKind, doc: Record<string, unknown>) {
+  const { viewport: _viewport, toonflowCanvas: _canvas, toonflowVideo: _video, ...rest } = doc;
+  // 标记字段总在条目里，未绑定面板的客户端据此判断文档类型。
+  const marked = kind === "canvas" ? { toonflowCanvas: true, ...rest } : { toonflowVideo: true, ...rest, ...(doc.viewport === undefined ? {} : { viewport: doc.viewport }) };
+  return encode(marked, (_key, item) => kind === "canvas" ? Object.fromEntries(Object.entries(item).filter(([key]) => !canvasRuntime.has(key))) : item);
+}
+
+const kindOf = (doc: unknown): DocKind | undefined => {
+  if (!doc || typeof doc !== "object") return;
+  if ((doc as { toonflowCanvas?: unknown }).toonflowCanvas === true) return "canvas";
+  if ((doc as { toonflowVideo?: unknown }).toonflowVideo === true) return "video";
+};
+
+const same = (a: string, b: string) => a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase();
+
+export class ShareSession {
+  /** removed：服务器上已没有这个项目（被删除），不再重连。 */
+  readonly status = ref<"connecting" | "online" | "offline" | "removed">("connecting");
+  readonly error = ref("");
+  readonly peers = ref<Peer[]>([]);
+  readonly projectName = ref("");
+  readonly name: string;
+  readonly color: string;
+  clientId = "";
+  private token = "";
+  private events: EventSource | null = null;
+  private docs = new Map<string, DocState>();
+  private adapters = new Map<string, DocAdapter>();
+  private adapterKinds = new Map<string, DocKind>();
+  private seq = 0;
+  private sending: Promise<void> = Promise.resolve();
+  private presence: PresenceState = {};
+  private presenceTimer?: ReturnType<typeof setTimeout>;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private syncTimer?: ReturnType<typeof setInterval>;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private pushQueue = new Set<string>();
+  private pushTimer?: ReturnType<typeof setTimeout>;
+  private stopWatching: () => void;
+  private closed = false;
+  private files: ReturnType<typeof useWorkspaceFiles>;
+
+  constructor(readonly directory: string, readonly marker: ShareMarker) {
+    const settings = shareSettings();
+    this.name = settings.name || "未命名";
+    this.color = colorOf(this.name);
+    this.files = useWorkspaceFiles(directory);
+    this.projectName.value = marker.name;
+    this.stopWatching = onWorkspaceChange(change => this.localChange(change));
+    window.addEventListener("pagehide", this.leaveOnUnload);
+    void this.connect();
+  }
+
+  get online() { return this.status.value === "online"; }
+
+  private host<T>(path: string, body?: unknown) {
+    const { password } = shareSettings();
+    return hostRequest<T>(this.marker.server, password, path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+  }
+
+  // ---- 连接 ----
+
+  private async connect() {
+    if (this.closed) return;
+    clearTimeout(this.reconnectTimer);
+    this.status.value = this.status.value === "online" ? "offline" : this.status.value;
+    try {
+      const joined = await this.host<JoinResult>("join", { projectId: this.marker.id, name: this.name, color: this.color });
+      if (this.closed) return void this.host("leave", { token: joined.token }).catch(() => {});
+      this.clientId = joined.clientId;
+      this.token = joined.token;
+      this.projectName.value = joined.name;
+      this.peers.value = joined.peers;
+      // 以服务器为准；自己尚未确认的改动保留并重发。
+      const pending = new Map([...this.docs].map(([path, state]) => [path, state.pending] as const));
+      const kinds = new Map([...this.docs].map(([path, state]) => [path, state.kind] as const));
+      this.docs = new Map(Object.entries(joined.docs).map(([path, entries]) => [path, { confirmed: new Map(Object.entries(entries)), pending: new Map(), kind: kinds.get(path) }]));
+      this.openEvents();
+      for (const [path, ops] of pending) if (ops.size) this.send(path, [...ops].map(([k, { v }]) => ({ k, v })));
+      this.status.value = "online";
+      for (const path of this.docs.keys()) this.refresh(path);
+      for (const [key, adapter] of this.adapters) if (!this.docs.has(key) && adapter.snapshot) this.local(key, this.adapterKinds.get(key)!, adapter.snapshot());
+      await this.adoptLocalDocs();
+      this.error.value = "";
+      this.sendPresence();
+      clearInterval(this.heartbeat);
+      this.heartbeat = setInterval(() => this.sendPresence(), 20000);
+      clearInterval(this.syncTimer);
+      void startSync(this.directory, this.clientId).catch(() => {});
+      this.syncTimer = setInterval(() => void startSync(this.directory, this.clientId).catch(() => {}), 30000);
+    } catch (error) {
+      if ((error as { gone?: boolean }).gone) return this.markRemoved();
+      this.error.value = errorText(error, "连不上共享服务器");
+      this.status.value = "offline";
+      this.reconnectTimer = setTimeout(() => void this.connect(), 3000);
+    }
+  }
+
+  private openEvents() {
+    this.events?.close();
+    const events = new EventSource(`${this.marker.server.replace(/\/+$/, "")}/api/share/events?token=${encodeURIComponent(this.token)}`);
+    this.events = events;
+    events.onopen = () => {
+      if (this.events !== events) return;
+      this.status.value = "online";
+      this.error.value = "";
+    };
+    events.onmessage = message => {
+      if (this.events !== events) return;
+      try { this.handle(JSON.parse(message.data) as ShareEvent); } catch (error) { console.error("共享事件处理失败", error); }
+    };
+    events.onerror = () => {
+      if (this.events !== events || this.status.value === "removed") return;
+      this.status.value = "offline";
+      // 浏览器会自动重连同一地址；连接已被服务器清掉（超过 60 秒）时重新加入。
+      if (events.readyState === EventSource.CLOSED) {
+        events.close();
+        this.events = null;
+        this.reconnectTimer = setTimeout(() => void this.connect(), 2000);
+      }
+    };
+  }
+
+  /** 项目已从共享服务器删除：停掉连接和同步，等用户决定转为本地项目。 */
+  private markRemoved() {
+    this.stop();
+    this.status.value = "removed";
+    this.error.value = "";
+    this.peers.value = [];
+  }
+
+  /** 转为普通本地项目：删掉标记文件，本地内容保持不变。 */
+  async detach() {
+    this.close();
+    await this.files.remove(markerName);
+  }
+
+  close() {
+    if (this.closed) return;
+    if (this.token && this.status.value !== "removed") void this.host("leave", { token: this.token }).catch(() => {});
+    this.stop();
+  }
+
+  private stop() {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopWatching();
+    window.removeEventListener("pagehide", this.leaveOnUnload);
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.presenceTimer);
+    clearTimeout(this.pushTimer);
+    clearInterval(this.heartbeat);
+    clearInterval(this.syncTimer);
+    this.writeTimers.forEach(timer => clearTimeout(timer));
+    this.events?.close();
+    this.events = null;
+  }
+
+  private leaveOnUnload = () => {
+    if (!this.token) return;
+    void fetch(`${this.marker.server.replace(/\/+$/, "")}/api/share/leave`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: this.token }) }).catch(() => {});
+  };
+
+  // ---- 文档 ----
+
+  private display(path: string) {
+    const state = this.docs.get(path);
+    const entries: Entries = new Map(state?.confirmed);
+    for (const [k, { v }] of state?.pending ?? []) {
+      if (v === null) entries.delete(k);
+      else entries.set(k, v);
+    }
+    return entries;
+  }
+
+  /** 面板绑定文档：之后远端改动交给面板应用。已连接时立即应用服务器版本。 */
+  bind(path: string, kind: DocKind, adapter: DocAdapter) {
+    const key = this.docKey(path);
+    this.adapters.set(key, adapter);
+    this.adapterKinds.set(key, kind);
+    const state = this.docs.get(key);
+    if (state) state.kind = kind;
+    if (this.online && state) adapter.apply(this.materialize(key, kind));
+    else if (this.online && adapter.snapshot) this.local(key, kind, adapter.snapshot());
+    return () => { if (this.adapters.get(key) === adapter) { this.adapters.delete(key); this.adapterKinds.delete(key); } };
+  }
+
+  hasDoc(path: string) {
+    return this.docs.has(this.docKey(path));
+  }
+
+  /** 同一文件的不同写法（大小写、分隔符）归到已有的文档路径。 */
+  private docKey(path: string) {
+    const normalized = path.replaceAll("\\", "/");
+    for (const key of this.docs.keys()) if (same(key, normalized)) return key;
+    for (const key of this.adapters.keys()) if (same(key, normalized)) return key;
+    return normalized;
+  }
+
+  private materialize(path: string, kind?: DocKind) {
+    const doc = decode(this.display(path));
+    const resolved = kind ?? kindOf(doc);
+    return resolved === "canvas" ? { toonflowCanvas: true, ...doc } : resolved === "video" ? { toonflowVideo: true, ...doc } : doc;
+  }
+
+  /** 本地改动：与当前显示比较，只发送变化的条目。未连接时不接受（界面此时已遮住，避免离线改动覆盖服务器）。 */
+  local(path: string, kind: DocKind, doc: Record<string, unknown>) {
+    if (!this.online) return false;
+    const key = this.docKey(path);
+    const state = this.docs.get(key) ?? { confirmed: new Map(), pending: new Map(), kind };
+    state.kind = kind;
+    this.docs.set(key, state);
+    const before = this.display(key);
+    const ops = diff(before, encodeDoc(kind, doc));
+    if (!ops.length) return true;
+    this.send(key, ops);
+    // 文档里新出现的文件路径立即推送，别人收到条目时文件已在服务器上（或很快到达）。
+    const known = filePaths(before.values());
+    for (const path of filePaths(ops.flatMap(op => (op.v === null ? [] : [op.v])))) if (!known.has(path)) this.pushQueue.add(path);
+    this.flushPushes();
+    return true;
+  }
+
+  private send(path: string, ops: Op[]) {
+    const state = this.docs.get(path) ?? { confirmed: new Map(), pending: new Map() };
+    this.docs.set(path, state);
+    const seq = ++this.seq;
+    for (const op of ops) state.pending.set(op.k, { v: op.v, seq });
+    // 按顺序发送，服务器收到的先后与本地修改顺序一致。
+    this.sending = this.sending.then(async () => {
+      if (this.closed) return;
+      try { await this.host("ops", { token: this.token, doc: path, ops, seq }); }
+      catch (error) {
+        if ((error as { gone?: boolean }).gone) return this.markRemoved();
+        this.error.value = errorText(error, "同步失败");
+        if ((error as { status?: number }).status === 410) void this.connect();
+      }
+    });
+  }
+
+  private flushPushes() {
+    clearTimeout(this.pushTimer);
+    this.pushTimer = setTimeout(() => {
+      const paths = [...this.pushQueue];
+      this.pushQueue.clear();
+      if (paths.length) void pushFiles(this.directory, paths, this.clientId).catch(error => { this.error.value = errorText(error, "文件上传失败"); });
+    }, 300);
+  }
+
+  /** 应用合并结果：绑定了面板就交给面板，否则写回本地文件。 */
+  private refresh(path: string) {
+    const adapter = this.adapters.get(path);
+    const kind = this.docs.get(path)?.kind;
+    if (adapter) adapter.apply(this.materialize(path, kind));
+    else this.scheduleWrite(path);
+  }
+
+  private scheduleWrite(path: string) {
+    clearTimeout(this.writeTimers.get(path));
+    this.writeTimers.set(path, setTimeout(() => {
+      this.writeTimers.delete(path);
+      void this.writeDoc(path).catch(error => console.error("共享文档写入失败", path, error));
+    }, 400));
+  }
+
+  private async writeDoc(path: string) {
+    if (this.adapters.has(path) || !this.docs.has(path)) return;
+    const doc = this.materialize(path, this.docs.get(path)?.kind);
+    const current = await this.files.readText(path).catch(() => "");
+    let viewport: unknown;
+    try { viewport = (JSON.parse(current) as { viewport?: unknown }).viewport; } catch { viewport = undefined; }
+    // 视角不同步：保留本地文件里的视角。
+    const text = docText(doc, viewport);
+    if (text === null) return;
+    if (text !== current) await this.files.write(path, text);
+  }
+
+  /** 连接后把本地有、服务器没有的文档（离线前新建的画布、剪辑工程）加入共享。 */
+  private async adoptLocalDocs() {
+    for (const path of await listDocuments(this.files)) {
+      if (this.docs.has(this.docKey(path)) || this.adapters.has(this.docKey(path))) continue;
+      const doc = await this.files.readJson<Record<string, unknown>>(path).catch(() => null);
+      const kind = kindOf(doc);
+      if (doc && kind) this.local(path, kind, doc);
+    }
+  }
+
+  private localChange(change: WorkspaceChange) {
+    if (!same(change.directory, this.directory) || this.closed) return;
+    const path = change.path.replaceAll("\\", "/");
+    if (path.split("/").some(part => part.startsWith(".")) || same(path, markerName)) return;
+    if (change.type === "write") {
+      const key = this.docKey(path);
+      if (this.adapters.has(key)) return;
+      if (/\.json$/i.test(path) && change.content !== undefined) {
+        try {
+          const doc = JSON.parse(change.content) as Record<string, unknown>;
+          const kind = kindOf(doc);
+          if (kind) return void this.local(key, kind, doc);
+        } catch { /* 不是 JSON，按普通文件推送 */ }
+      }
+      this.pushQueue.add(path);
+      this.flushPushes();
+    } else if (change.type === "rename") {
+      const key = this.docKey(path);
+      if (this.docs.has(key)) {
+        const target = change.target.replaceAll("\\", "/");
+        const state = this.docs.get(key)!;
+        this.docs.delete(key);
+        this.docs.set(target, state);
+        const adapter = this.adapters.get(key);
+        if (adapter) { this.adapters.delete(key); this.adapters.set(target, adapter); }
+        if (this.online) void this.host("docs/rename", { token: this.token, from: key, to: target }).catch(() => {});
+      } else {
+        this.pushQueue.add(change.target.replaceAll("\\", "/"));
+        this.flushPushes();
+      }
+    } else if (change.type === "remove") {
+      // 只同步结构文档的删除；文件删除不同步，服务器保留，见 docs/sharedProjects.md。
+      for (const key of [...this.docs.keys()]) {
+        if (!same(key, path) && !key.toLowerCase().startsWith(`${path.toLowerCase()}/`)) continue;
+        this.docs.delete(key);
+        if (this.online) void this.host("docs/remove", { token: this.token, doc: key }).catch(() => {});
+      }
+    }
+  }
+
+  // ---- 事件 ----
+
+  private handle(event: ShareEvent) {
+    if (event.type === "ops") {
+      const state = this.docs.get(event.doc) ?? { confirmed: new Map(), pending: new Map() };
+      this.docs.set(event.doc, state);
+      const before = event.from === this.clientId ? null : JSON.stringify([...this.display(event.doc)]);
+      const known = event.from === this.clientId ? null : filePaths(this.display(event.doc).values());
+      for (const op of event.ops) {
+        if (op.v === null) state.confirmed.delete(op.k);
+        else state.confirmed.set(op.k, op.v);
+      }
+      if (event.from === this.clientId) {
+        for (const op of event.ops) if ((state.pending.get(op.k)?.seq ?? Infinity) <= event.seq) state.pending.delete(op.k);
+        return;
+      }
+      if (before === JSON.stringify([...this.display(event.doc)])) return;
+      this.refresh(event.doc);
+      // 别人的文档里出现本机没有的文件：下载后通知面板刷新。
+      const fresh = [...filePaths(event.ops.flatMap(op => (op.v === null ? [] : [op.v])))].filter(path => !known!.has(path));
+      if (fresh.length) void this.pull(fresh);
+    } else if (event.type === "docRemoved") {
+      if (event.from === this.clientId) return;
+      const key = this.docKey(event.doc);
+      this.docs.delete(key);
+      const adapter = this.adapters.get(key);
+      adapter?.removed?.();
+      void this.files.remove(key).catch(() => {}).then(() => window.dispatchEvent(new CustomEvent("toonflow:share-docs-changed", { detail: { directory: this.directory } })));
+    } else if (event.type === "docRenamed") {
+      if (event.by === this.clientId) return;
+      const state = this.docs.get(this.docKey(event.from));
+      if (state) { this.docs.delete(this.docKey(event.from)); this.docs.set(event.to, state); }
+      void this.files.rename(event.from, event.to).catch(() => this.scheduleWrite(event.to))
+        .then(() => window.dispatchEvent(new CustomEvent("toonflow:share-docs-changed", { detail: { directory: this.directory } })));
+    } else if (event.type === "fileChanged") {
+      if (event.from !== this.clientId) void this.pull([event.path]);
+    } else if (event.type === "presence") {
+      const peer = { clientId: event.clientId, name: event.name, color: event.color, state: event.state };
+      const index = this.peers.value.findIndex(item => item.clientId === event.clientId);
+      this.peers.value = index < 0 ? [...this.peers.value, peer] : this.peers.value.map((item, i) => (i === index ? peer : item));
+    } else if (event.type === "leave") {
+      this.peers.value = this.peers.value.filter(item => item.clientId !== event.clientId);
+    } else if (event.type === "projectRemoved") {
+      this.markRemoved();
+    }
+  }
+
+  private async pull(paths: string[]) {
+    try {
+      const { pulled } = await pullFiles(this.directory, paths);
+      if (!pulled.length) return;
+      for (const path of pulled) invalidateWorkspaceUrls(this.directory, path);
+      for (const adapter of this.adapters.values()) adapter.filesArrived?.(pulled);
+      window.dispatchEvent(new CustomEvent("toonflow:share-files-arrived", { detail: { directory: this.directory, paths: pulled } }));
+    } catch (error) {
+      this.error.value = errorText(error, "文件下载失败");
+    }
+  }
+
+  // ---- 在线状态 ----
+
+  private agentTimer?: ReturnType<typeof setTimeout>;
+  /** Agent 刚改过画布或剪辑：在线状态显示「Agent 修改中」，最后一次调用 4 秒后撤掉。 */
+  markAgent() {
+    clearTimeout(this.agentTimer);
+    if (!this.presence.agent) this.setPresence({ agent: true });
+    this.agentTimer = setTimeout(() => this.setPresence({ agent: false }), 4000);
+  }
+
+  setPresence(patch: PresenceState) {
+    this.presence = { ...this.presence, ...patch };
+    clearTimeout(this.presenceTimer);
+    this.presenceTimer = setTimeout(() => this.sendPresence(), 200);
+  }
+
+  private sendPresence() {
+    if (!this.token || this.closed) return;
+    void this.host("presence", { token: this.token, state: this.presence }).catch(() => {});
+  }
+}
+
+/** 文档写回本地文件的文本：标记字段放在第一位（打开项目时按文件头识别）。 */
+export function docText(doc: Record<string, unknown>, viewport?: unknown) {
+  const kind = kindOf(doc);
+  if (kind === "canvas") {
+    const { toonflowCanvas: _flag, viewport: _viewport, ...rest } = doc;
+    return `${JSON.stringify({ toonflowCanvas: true, ...rest, viewport: viewport ?? { x: 0, y: 0, zoom: 1 } }, null, 2)}\n`;
+  }
+  if (kind === "video") {
+    const { toonflowVideo: _flag, ...rest } = doc;
+    return `${JSON.stringify({ toonflowVideo: true, ...rest }, null, 2)}\n`;
+  }
+  return null;
+}
+
+/** 项目里的画布和剪辑工程（跳过素材、导出与隐藏目录）。 */
+export async function listDocuments(files: ReturnType<typeof useWorkspaceFiles>) {
+  const found: string[] = [];
+  const folders = [""];
+  for (const folder of folders) {
+    const { entries } = await files.list(folder);
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.type === "directory") {
+        if (!["assets", "exports"].includes(entry.name.toLowerCase())) folders.push(entry.path);
+      } else if (/\.json$/i.test(entry.name) && entry.name !== markerName) {
+        const header = await files.readText(entry.path, 200).catch(() => "");
+        if (/^﻿?\s*\{\s*"toonflow(?:Canvas|Video)"\s*:\s*true/.test(header)) found.push(entry.path);
+      }
+    }
+  }
+  return found;
+}
+
+/** 当前打开的共享项目会话；不是共享项目时为 null。 */
+export const currentShare = shallowRef<ShareSession | null>(null);
+
+export async function readMarker(directory: string) {
+  try {
+    const marker = await useWorkspaceFiles(directory).readJson<Partial<ShareMarker>>(markerName);
+    return typeof marker?.id === "string" && typeof marker.server === "string" ? { id: marker.id, name: marker.name ?? "", server: marker.server } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 打开项目时调用：是共享项目就建立会话，否则清掉旧会话。 */
+export async function openShare(directory: string | undefined) {
+  if (currentShare.value?.directory === directory && directory) return currentShare.value;
+  currentShare.value?.close();
+  currentShare.value = null;
+  if (!directory) return null;
+  const marker = await readMarker(directory);
+  if (!marker) return null;
+  currentShare.value = new ShareSession(directory, marker);
+  return currentShare.value;
+}

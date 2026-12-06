@@ -38,6 +38,7 @@
           </span>
         </template>
       </el-segmented>
+      <shareBar :beforeShare="flushBeforeShare" />
       <div class="bottomTools">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="画布工具">
@@ -152,6 +153,7 @@ import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
+import shareBar from "./components/shareBar.vue";
 
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 const videoPanel = defineAsyncComponent(() => import("./panels/video/index.vue"));
@@ -411,6 +413,11 @@ function resolveDocumentNodeFile(directory: string, path: string) {
 function observeDocumentNode(directory: string, canvasPath: string, nodeId: string, onState: (state: { dirty: boolean; error: string; deleted: boolean }) => void) {
   if (!canvasPanelRef.value) throw new Error("画布尚未就绪");
   return canvasPanelRef.value.observeDocumentNode(directory, canvasPath, nodeId, onState);
+}
+
+/** 共享前先把画布未落盘的修改写入文件。 */
+async function flushBeforeShare() {
+  await canvasPanelRef.value?.flushSave();
 }
 
 async function flushDocumentNodes() {

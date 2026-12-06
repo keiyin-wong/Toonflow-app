@@ -56,6 +56,11 @@ export function useHistory<Content extends object>(initial: Content, normalize?:
     content.value = next;
   }
 
+  /** 替换内容但不记一步（共享项目里别人改动的同步结果）。 */
+  function replace(next: Content) {
+    content.value = next;
+  }
+
   /** 打开了另一个文档：载入内容并清空历史。 */
   function reset(next: Content) {
     past.value = [];
@@ -64,7 +69,7 @@ export function useHistory<Content extends object>(initial: Content, normalize?:
     content.value = next;
   }
 
-  return { content, set, begin, live, end, undo, redo, reset, canUndo: computed(() => past.value.length > 0), canRedo: computed(() => future.value.length > 0) };
+  return { content, set, begin, live, end, undo, redo, reset, replace, canUndo: computed(() => past.value.length > 0), canRedo: computed(() => future.value.length > 0) };
 }
 
 export type History<Content extends object> = ReturnType<typeof useHistory<Content>>;

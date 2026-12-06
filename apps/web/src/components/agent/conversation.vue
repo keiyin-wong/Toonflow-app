@@ -65,6 +65,7 @@
 
 <script setup lang="ts">
 import { locale, translate } from "@toonflow/i18n/vue";
+import { currentShare } from "@/lib/share/session";
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { IconCornerDownRight, IconListDetails, IconLoader2, IconPencil, IconTrash } from "@tabler/icons-vue";
@@ -503,7 +504,14 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   try {
     signal.throwIfAborted();
     if (!canvasContext) throw Object.assign(new Error("当前页面没有激活的画布"), { code: "CANVAS_UNAVAILABLE" });
-    const result = await canvasContext.call(event, signal);
+    // 共享项目必须在线才能修改：断线时拒绝，避免离线改动；调用期间其他成员看到「Agent 修改中」。
+    const share = currentShare.value;
+    if (share?.status.value === "removed") throw new Error(translate("服务器上已没有这个共享项目，请先在工作区把它转为本地项目再操作画布和剪辑"));
+    if (share && !share.online) throw new Error(translate("共享项目未连接共享服务器，暂时不能操作画布和剪辑，请稍后重试"));
+    share?.markAgent();
+    let result: unknown;
+    try { result = await canvasContext.call(event, signal); }
+    finally { share?.markAgent(); }
     body = JSON.stringify({ directory, callId: event.callId, result: result ?? null });
   } catch (error) {
     body = JSON.stringify({ directory, callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("画布操作失败")).slice(0, 8000), unavailable: (error as { code?: string })?.code === "CANVAS_UNAVAILABLE" });

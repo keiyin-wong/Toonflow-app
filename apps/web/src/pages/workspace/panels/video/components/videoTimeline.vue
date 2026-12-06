@@ -33,7 +33,7 @@
           @pointerdown.self="startMarquee" @contextmenu.self.prevent="emit('menu', $event, { track }, timeAt($event.clientX))"
           @dragover="dragOver($event, track)" @dragleave="dropAt = null" @drop="drop($event, track)">
           <template v-if="track.kind === 'text'">
-            <div v-for="text in doc.texts.filter(item => item.track === track.id)" :key="text.id" class="timelineClip text" :class="{ shape: text.shape, selected: isSelected(text.id), hiddenItem: text.hidden }"
+            <div v-for="text in doc.texts.filter(item => item.track === track.id)" :key="text.id" :data-item-id="text.id" class="timelineClip text" :class="{ shape: text.shape, selected: isSelected(text.id), hiddenItem: text.hidden }"
               :style="{ left: `${text.start * pps}px`, width: `${Math.max(2, text.duration * pps)}px` }" :title="text.shape ? `${text.shape.kind}${text.text.trim() ? `: ${text.text}` : ''}` : text.text"
               @pointerdown="startMove($event, text.id, !!track.locked)" @contextmenu.stop.prevent="openMenu($event, text.id, track)">
               <span class="clipName">{{ text.hidden ? "🚫 " : "" }}{{ text.shape ? `◆ ${text.shape.kind}${text.text.trim() ? ` · ${text.text.trim()}` : ""}` : text.text.trim() || translate("空文字") }}</span>
@@ -44,7 +44,7 @@
             </div>
           </template>
           <template v-else>
-            <div v-for="clip in doc.clips.filter(item => item.track === track.id)" :key="clip.id" class="timelineClip" :class="[track.kind, clip.kind, { selected: isSelected(clip.id), muted: clip.muted, hiddenItem: clip.hidden }]"
+            <div v-for="clip in doc.clips.filter(item => item.track === track.id)" :key="clip.id" :data-item-id="clip.id" class="timelineClip" :class="[track.kind, clip.kind, { selected: isSelected(clip.id), muted: clip.muted, hiddenItem: clip.hidden }]"
               :style="{ left: `${places.get(clip.id)!.start * pps}px`, width: `${clipWidth(clip.id)}px` }" :title="clipTitle(clip)"
               @pointerdown="startMove($event, clip.id, !!track.locked)" @contextmenu.stop.prevent="openMenu($event, clip.id, track)">
               <clipFilmstrip v-if="track.kind === 'video' && clip.kind !== 'effect' && clipWidth(clip.id) > 12" :clip="clip" :left="places.get(clip.id)!.start * pps" :width="clipWidth(clip.id)" :height="rowHeight(track) - 6" :pps="pps" />

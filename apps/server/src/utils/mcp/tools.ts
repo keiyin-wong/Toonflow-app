@@ -15,7 +15,7 @@ import { appOperations, runAppOperation, type InstallDetails } from "@/utils/mcp
 import { listTools } from "@/utils/plugins/tools";
 import { runPluginDevelopment } from "@/utils/plugins/development";
 import { installMarketPlugin, installMarketPluginSchema, resolveMarketPlugin, searchPluginMarket, searchPluginMarketSchema } from "@/lib/pluginMarket";
-import { isLocalHostRequest, isLocalWorkspaceRequest } from "@/utils/workspace";
+import { configuredWorkspaceRoot, isLocalHostRequest, isLocalWorkspaceRequest } from "@/utils/workspace";
 import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, removeWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { getRuntimePlatform } from "@/lib/platform";
 import { thinkingLevels } from "@/lib/modelReasoning";
@@ -41,8 +41,8 @@ async function resolveDirectory(directory?: string) {
   const path = await realpath(directory);
   if (!(await stat(path)).isDirectory()) throw new Error("工作目录不是文件夹");
   if (!getRuntimePlatform().local) {
-    const root = await realpath(resolve(dirname(conf.path), "workspaces"));
-    if (!isWithin(root, path)) throw new Error("服务器部署只能使用 data/workspaces 内的工作区");
+    const root = await realpath(configuredWorkspaceRoot());
+    if (!isWithin(root, path)) throw new Error("服务器部署只能使用服务器工作区内的目录");
   }
   return path;
 }
@@ -148,7 +148,7 @@ export async function getMcpTools(): Promise<McpTool[]> {
     name: "getAppState", description: t`列出连接的 Toonflow 页面及其 connectionId、工作目录、画布、项目列表和节点能力。控制多个页面时用 target.connectionId 明确操作对象。市场搜索无需连接页面，服务端工作区工具可显式指定 target.directory。`,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async execute() {
-      const workspaceRoot = resolve(dirname(conf.path), "workspaces");
+      const workspaceRoot = configuredWorkspaceRoot();
       await mkdir(workspaceRoot, { recursive: true });
       return { connections: listConnections(), workspaceRoot, ...(pluginError ? { pluginError } : {}) };
     },

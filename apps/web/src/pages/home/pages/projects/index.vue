@@ -3,6 +3,7 @@
     <h2 id="projectListTitle" class="projectListTitle">项目</h2>
     <div class="projectItems">
       <projectLaunchCard :disabled="disabled" :loading="loading" @create="emit('create')" />
+      <projectLaunchCard :disabled="disabled" :loading="false" share @create="joinVisible = true" />
       <projectCard v-for="project in sortedProjects" :key="project.directory" :project="project" :disabled="disabled" :actionsLoading="exportingDirectory === project.directory" @select="emit('open', project)">
         <template #actions>
           <el-dropdown-item :icon="IconEdit" :disabled="disabled || exportingDirectory === project.directory" @click="renameProject(project)">重命名</el-dropdown-item>
@@ -11,6 +12,7 @@
         </template>
       </projectCard>
     </div>
+    <shareJoinDialog v-model="joinVisible" @open="openPulled" />
   </section>
 </template>
 
@@ -25,12 +27,18 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
 import projectCard from "./projectCard.vue";
 import projectLaunchCard from "./projectLaunchCard.vue";
+import shareJoinDialog from "./shareJoinDialog.vue";
 
 const props = defineProps<{ disabled: boolean; loading: boolean }>();
 const emit = defineEmits<{ create: []; open: [project: Project] }>();
 const workspaceStore = useWorkspaceStore();
 const pageLifetime = new AbortController();
 const exportingDirectory = ref("");
+const joinVisible = ref(false);
+
+function openPulled(directory: string) {
+  emit("open", { directory, name: directory.split(/[\\/]/).filter(Boolean).at(-1) || directory, lastOpenedAt: Date.now() });
+}
 const sortedProjects = computed(() => [...workspaceStore.projectList].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt));
 
 onUnmounted(() => pageLifetime.abort());

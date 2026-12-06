@@ -153,6 +153,7 @@
     "apps/web/src/pages/home/index.vue",
     "apps/web/src/pages/home/pages/explore/publishWorkDialog.vue",
     "apps/web/src/pages/home/pages/projects/index.vue",
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue",
     "apps/web/src/pages/home/pages/trumanMap/index.vue",
     "apps/web/src/pages/home/workspacePicker.vue",
     "apps/web/src/pages/workspace/components/workspaceMenu.vue",
@@ -410,6 +411,7 @@
     "apps/web/src/components/settings/panels/pluginMarket/index.vue",
     "apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
     "apps/web/src/lib/canvasShortcuts.ts",
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue",
     "apps/web/src/pages/home/workspacePicker.vue",
     "apps/web/src/pages/workspace/panels/canvas/components/assetMenu.vue",
     "apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue",
@@ -492,6 +494,12 @@
     "apps/web/src/lib/agentControl.ts"
   ],
   "当前页面没有激活的画布": [
+    "apps/web/src/components/agent/conversation.vue"
+  ],
+  "服务器上已没有这个共享项目，请先在工作区把它转为本地项目再操作画布和剪辑": [
+    "apps/web/src/components/agent/conversation.vue"
+  ],
+  "共享项目未连接共享服务器，暂时不能操作画布和剪辑，请稍后重试": [
     "apps/web/src/components/agent/conversation.vue"
   ],
   "画布操作失败": [
@@ -889,7 +897,8 @@
   "失败": [
     "apps/web/src/components/agent/menu.vue",
     "apps/web/src/components/settings/panels/account/taskRecords.vue",
-    "apps/web/src/components/settings/panels/mediaModel/providerTestPanel.vue"
+    "apps/web/src/components/settings/panels/mediaModel/providerTestPanel.vue",
+    "apps/server/src/utils/share/client.ts"
   ],
   "达到限制": [
     "apps/web/src/components/agent/menu.vue"
@@ -1200,7 +1209,8 @@
     "apps/web/src/components/mobileConnect.vue"
   ],
   "服务器地址": [
-    "apps/web/src/components/mobileConnect.vue"
+    "apps/web/src/components/mobileConnect.vue",
+    "apps/web/src/components/settings/panels/share/index.vue"
   ],
   "192.168.1.10:43123 或 https://example.com": [
     "apps/web/src/components/mobileConnect.vue"
@@ -1412,6 +1422,9 @@
     "apps/web/src/components/settings/index.vue"
   ],
   "网络设置": [
+    "apps/web/src/components/settings/index.vue"
+  ],
+  "工作区与共享": [
     "apps/web/src/components/settings/index.vue"
   ],
   "个性化": [
@@ -2162,6 +2175,7 @@
   "未设置": [
     "apps/web/src/components/settings/panels/account/subAccounts.vue",
     "apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue",
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue",
     "apps/web/src/pages/workspace/panels/video/components/templateFields.vue"
   ],
   "启用": [
@@ -3167,6 +3181,7 @@
   "完成": [
     "apps/web/src/components/settings/panels/general/extensionAssociationsDialog.vue",
     "apps/web/src/pages/workspace/panels/video/index.vue",
+    "apps/server/src/utils/share/client.ts",
     "apps/server/src/utils/vocalSeparation/separate.ts",
     "apps/server/src/utils/whisper/index.ts"
   ],
@@ -3531,6 +3546,7 @@
     "apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue",
     "apps/web/src/components/settings/panels/languageModel/addProviderDialog.vue",
     "apps/web/src/components/settings/panels/mediaModel/addCustomProviderDialog.vue",
+    "apps/web/src/components/settings/panels/share/index.vue",
     "packages/providerWeb/modelEditorDialog.vue",
     "packages/providerWeb/providerEditor.vue"
   ],
@@ -4589,6 +4605,7 @@
   ],
   "确定": [
     "apps/web/src/components/settings/panels/network/index.vue",
+    "apps/web/src/components/settings/panels/share/index.vue",
     "packages/providerWeb/modelEditorDialog.vue"
   ],
   "控制服务端 AI、媒体等网络请求，保存后生效。": [
@@ -4830,6 +4847,7 @@
   "已保存": [
     "apps/web/src/components/settings/panels/pluginMarket/agentEditorDialog.vue",
     "apps/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue",
+    "apps/web/src/components/settings/panels/share/index.vue",
     "apps/web/src/pages/workspace/panels/video/index.vue",
     "apps/server/src/routes/agents/save.ts",
     "apps/server/src/routes/settings/personalization/save.ts",
@@ -5383,7 +5401,8 @@
     "apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue"
   ],
   "测试连接": [
-    "apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue"
+    "apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue",
+    "apps/web/src/components/settings/panels/share/index.vue"
   ],
   "本地（stdio）": [
     "apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue"
@@ -5707,6 +5726,68 @@
   ],
   "已启用：音频节点里选「人声分离」即可使用": [
     "apps/web/src/components/settings/panels/pluginMarket/vocalSeparation.vue"
+  ],
+  "工作区": [
+    "apps/web/src/components/settings/panels/share/index.vue",
+    "apps/web/src/pages/workspace/panels/document/components/fileTree.vue",
+    "apps/web/src/pages/workspace/panels/document/index.vue"
+  ],
+  "新建项目时浏览的服务器工作区、拉取的共享项目都放在这里。留空使用默认位置（数据目录下的 workspaces）。": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "工作区根目录": [
+    "apps/web/src/components/settings/panels/share/index.vue",
+    "apps/web/src/pages/workspace/panels/document/components/fileTree.vue",
+    "apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
+  ],
+  "例如 D:\\Toonflow\\workspaces": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "当前使用：": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "连接共享服务器": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "拉取别人共享的项目、把自己的项目共享出去，都通过这台服务器。画布和剪辑工程实时同步，图片视频下载一次存到本机。": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "例如 http://192.168.1.20:3000": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "共享密码": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "别人看到的你的名字": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "本机作为共享服务器": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "打开后，别人可以用本机地址（端口 {0}）和下面的密码连接。共享项目的数据保存在本机数据目录的 share 文件夹。": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "开启共享服务器": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "服务器密码": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "别人连接时填写的密码": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "连上了，但这台 Toonflow 没有开启共享服务器": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "连上了，但共享密码不正确": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "开启共享服务器前请设置服务器密码": [
+    "apps/web/src/components/settings/panels/share/index.vue"
+  ],
+  "工作区根目录必须是绝对路径": [
+    "apps/web/src/components/settings/panels/share/index.vue",
+    "apps/server/src/routes/settings/save.ts"
   ],
   "官方": [
     "apps/web/src/components/settings/toonflowProviderCard.vue"
@@ -6349,6 +6430,15 @@
   "选择保存位置失败": [
     "apps/web/src/lib/saveFile.ts"
   ],
+  "请先在 设置 › 工作区与共享 填写共享服务器地址": [
+    "apps/web/src/lib/share/api.ts"
+  ],
+  "连不上共享服务器 {0}，请检查地址和网络": [
+    "apps/web/src/lib/share/api.ts"
+  ],
+  "共享服务器返回 {0}": [
+    "apps/web/src/lib/share/api.ts"
+  ],
   "请先选择工作目录": [
     "apps/web/src/lib/workspaceFiles.ts",
     "apps/web/src/pages/home/pages/trumanMap/sceneProject.vue",
@@ -6483,6 +6573,7 @@
     "apps/web/src/pages/home/index.vue",
     "apps/web/src/pages/home/pages/home/index.vue",
     "apps/web/src/pages/home/pages/projects/index.vue",
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue",
     "apps/server/src/routes/workspaces/files/export.ts"
   ],
   "探索": [
@@ -6827,14 +6918,67 @@
     "apps/web/src/pages/home/pages/projects/projectCard.vue",
     "apps/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue"
   ],
+  "从共享服务器拉取别人共享的项目": [
+    "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue"
+  ],
   "选择空文件夹新建，或打开已有项目": [
     "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue"
+  ],
+  "拉取共享项目": [
+    "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue",
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
   ],
   "新建项目": [
     "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue"
   ],
+  "和别人一起编辑": [
+    "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue"
+  ],
   "或打开已有项目": [
     "apps/web/src/pages/home/pages/projects/projectLaunchCard.vue"
+  ],
+  "服务器：": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "。项目会下载到工作区根目录，之后画布和剪辑工程实时同步。出问题时可以删掉本地文件夹重新拉取。": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "服务器上还没有共享项目": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "内容": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue",
+    "apps/web/src/pages/workspace/panels/video/components/templateFields.vue"
+  ],
+  "{0} 个文档 · {1} 个文件": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "共享时间": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "在线": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "从服务器删除": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "本地文件夹名称": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "拉取并打开": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "删除服务器上的「{0}」（{1} 共享）？服务器上这份画布、剪辑工程和文件会被删除，无法恢复。{2}大家电脑上已经拉下来的文件不受影响。": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "删除共享项目": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "已从服务器删除": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
+  ],
+  "文件夹名称不能包含特殊字符": [
+    "apps/web/src/pages/home/pages/projects/shareJoinDialog.vue"
   ],
   "一句话搭出白模场景，排好人物走位和镜头路线，开拍前先把整场戏走一遍。": [
     "apps/web/src/pages/home/pages/trumanMap/index.vue"
@@ -6990,6 +7134,52 @@
   ],
   "从下方调整对话高度": [
     "apps/web/src/pages/workspace/components/floatingAgent.vue"
+  ],
+  "共享项目": [
+    "apps/web/src/pages/workspace/components/shareBar.vue",
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "在线成员": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "同步文件 {0}/{1}": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "共享": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "服务器上已没有这个共享项目": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "它可能已被删除。本机的文件都还在，可以转为普通本地项目继续编辑；想再和别人一起编辑，转换后重新点「共享」。": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "转为本地项目": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "正在连接共享服务器…": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "连接已断开，正在重连…": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "共享项目必须联网才能编辑，连上后自动恢复。{0}": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "有 {0} 个文件两边都改过，本地版本已另存为 .conflict 副本": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "已转为本地项目": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "请先在 设置 › 工作区与共享 填写共享服务器地址和密码": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "把「{0}」共享到 {1}？会上传画布、剪辑工程和项目里的全部文件，知道密码的人都能拉取和编辑。": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
+  ],
+  "已共享，正在后台上传文件": [
+    "apps/web/src/pages/workspace/components/shareBar.vue"
   ],
   "退出项目": [
     "apps/web/src/pages/workspace/components/workspaceMenu.vue"
@@ -7814,6 +8004,9 @@
   "画布保存失败": [
     "apps/web/src/pages/workspace/panels/canvas/index.vue"
   ],
+  "画布“{0}”已被其他成员删除": [
+    "apps/web/src/pages/workspace/panels/canvas/index.vue"
+  ],
   "工作区已切换，本轮画布操作已停止": [
     "apps/web/src/pages/workspace/panels/canvas/index.vue"
   ],
@@ -8082,10 +8275,6 @@
   "复制绝对路径": [
     "apps/web/src/pages/workspace/panels/document/components/fileTree.vue"
   ],
-  "工作区": [
-    "apps/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/web/src/pages/workspace/panels/document/index.vue"
-  ],
   "无法保存文件树展开状态": [
     "apps/web/src/pages/workspace/panels/document/components/fileTree.vue"
   ],
@@ -8125,10 +8314,6 @@
   ],
   "已完成 {0} / {1} 项，剩余未执行：{2}": [
     "apps/web/src/pages/workspace/panels/document/components/fileTree.vue"
-  ],
-  "工作区根目录": [
-    "apps/web/src/pages/workspace/panels/document/components/fileTree.vue",
-    "apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue"
   ],
   "在“{0}”中新建{1}": [
     "apps/web/src/pages/workspace/panels/document/components/fileTree.vue"
@@ -9326,9 +9511,6 @@
   "覆盖 .": [
     "apps/web/src/pages/workspace/panels/video/components/sourceMonitor.vue"
   ],
-  "内容": [
-    "apps/web/src/pages/workspace/panels/video/components/templateFields.vue"
-  ],
   "平台": [
     "apps/web/src/pages/workspace/panels/video/components/templateFields.vue"
   ],
@@ -10058,6 +10240,9 @@
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "删除剪辑工程？": [
+    "apps/web/src/pages/workspace/panels/video/index.vue"
+  ],
+  "剪辑工程“{0}”已被其他成员删除": [
     "apps/web/src/pages/workspace/panels/video/index.vue"
   ],
   "只有视频、图片和音频能放到时间线上": [
@@ -11968,11 +12153,17 @@
   "自定义更新源必须是不含账号、查询参数或锚点的 HTTP(S) 地址": [
     "apps/server/src/routes/settings/save.ts"
   ],
+  "共享服务器地址必须是 http:// 或 https:// 开头的地址": [
+    "apps/server/src/routes/settings/save.ts"
+  ],
   "选择自定义更新源前，请先填写有效地址": [
     "apps/server/src/routes/settings/save.ts"
   ],
   "设置已保存": [
     "apps/server/src/routes/settings/save.ts"
+  ],
+  "共享项目已删除": [
+    "apps/server/src/routes/share/projects/remove.ts"
   ],
   "清理临时对话失败：": [
     "apps/server/src/routes/singleAgent/create.ts"
@@ -13034,7 +13225,7 @@
   "工作目录不是文件夹": [
     "apps/server/src/utils/mcp/tools.ts"
   ],
-  "服务器部署只能使用 data/workspaces 内的工作区": [
+  "服务器部署只能使用服务器工作区内的目录": [
     "apps/server/src/utils/mcp/tools.ts"
   ],
   "目标页面的工作区已切换，请重新获取 getAppState": [
@@ -14273,6 +14464,53 @@
   "插件服务连接已关闭或缓冲已满": [
     "apps/server/src/utils/pluginServer/index.ts"
   ],
+  "这个项目不是共享项目": [
+    "apps/server/src/utils/share/client.ts"
+  ],
+  "共享标记文件无效": [
+    "apps/server/src/utils/share/client.ts"
+  ],
+  "对比文件": [
+    "apps/server/src/utils/share/client.ts"
+  ],
+  "同步文件": [
+    "apps/server/src/utils/share/client.ts"
+  ],
+  "这台 Toonflow 没有开启共享服务器": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "共享密码不正确": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "缺少文件路径": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "文件路径无效": [
+    "apps/server/src/utils/share/host.ts",
+    "apps/server/src/utils/skills/files.ts",
+    "apps/server/src/utils/workspace/files.ts"
+  ],
+  "共享项目读取失败：": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "共享项目保存失败：": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "共享项目不存在，可能已被删除": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "共享连接已失效，请重新连接": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "成员": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "共享服务器上没有这个文件": [
+    "apps/server/src/utils/share/host.ts"
+  ],
+  "上传的文件不完整，请重试": [
+    "apps/server/src/utils/share/host.ts"
+  ],
   "临时对话不存在或已关闭": [
     "apps/server/src/utils/singleAgent/index.ts"
   ],
@@ -14338,10 +14576,6 @@
   ],
   "技能路径不能包含符号链接、特殊文件或越界目录": [
     "apps/server/src/utils/skills/files.ts"
-  ],
-  "文件路径无效": [
-    "apps/server/src/utils/skills/files.ts",
-    "apps/server/src/utils/workspace/files.ts"
   ],
   "技能文件超出目录范围": [
     "apps/server/src/utils/skills/files.ts"

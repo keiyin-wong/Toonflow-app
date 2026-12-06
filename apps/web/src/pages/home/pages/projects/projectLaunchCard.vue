@@ -1,20 +1,23 @@
 <template>
   <el-card class="projectLaunchCard" shadow="never" :bodyStyle="{ padding: '0', height: '100%' }">
-    <button class="projectLaunch" type="button" :disabled="disabled || loading" :aria-busy="loading" title="选择空文件夹新建，或打开已有项目" @click="emit('create')">
+    <button class="projectLaunch" type="button" :disabled="disabled || loading" :aria-busy="loading" :title="share ? '从共享服务器拉取别人共享的项目' : '选择空文件夹新建，或打开已有项目'" @click="emit('create')">
       <span class="launchIcon">
         <icon-loader-2 v-if="loading" class="isLoading" :size="24" aria-hidden="true" />
+        <icon-cloud-download v-else-if="share" :size="24" aria-hidden="true" />
         <icon-plus v-else :size="24" aria-hidden="true" />
       </span>
       <span class="launchText">
-        <span class="launchTitle">新建项目</span>
-        <span class="launchDescription">或打开已有项目</span>
+        <span class="launchTitle">{{ share ? "拉取共享项目" : "新建项目" }}</span>
+        <span class="launchDescription">{{ share ? "和别人一起编辑" : "或打开已有项目" }}</span>
       </span>
     </button>
   </el-card>
 </template>
 
 <script setup lang="ts">
-defineProps<{ disabled: boolean; loading: boolean }>();
+import { IconCloudDownload } from "@tabler/icons-vue";
+
+defineProps<{ disabled: boolean; loading: boolean; share?: boolean }>();
 const emit = defineEmits<{ create: [] }>();
 </script>
 

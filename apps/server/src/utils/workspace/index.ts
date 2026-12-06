@@ -13,14 +13,27 @@ export function isLocalHostRequest(req: Request) {
   return localAddress && localHost;
 }
 
+/** 设置 › 工作区与共享 中配置的服务器工作区根目录；未配置时为数据目录下的 workspaces。 */
+export function configuredWorkspaceRoot() {
+  const value = conf.get("settings", {}).workspaceRoot;
+  return typeof value === "string" && value.trim() && isAbsolute(value.trim()) ? resolve(value.trim()) : resolve(dirname(conf.path), "workspaces");
+}
+
 export async function getWorkspaceRoot(req: Request) {
   const user = req.res?.locals.multiTenantUser;
   if (req.res?.locals.multiTenantWeb && !user) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });
   if (user?.role === "user" && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(user.id)) {
     throw Object.assign(new Error("账号工作区身份无效"), { status: 403 });
   }
+  if (user?.role !== "user") {
+    const configured = configuredWorkspaceRoot();
+    await mkdir(configured, { recursive: true });
+    const info = await stat(configured);
+    if (!info.isDirectory()) throw Object.assign(new Error("工作区目录必须是普通目录"), { status: 403 });
+    return realpath(configured);
+  }
   let root = await realpath(dirname(conf.path));
-  const parts = user?.role === "user" ? ["multiTenant", "workspaces", user.id] : ["workspaces"];
+  const parts = ["multiTenant", "workspaces", user.id];
   for (const part of parts) {
     const path = resolve(root, part);
     try { await mkdir(path, { mode: 0o700 }); }
@@ -75,7 +88,7 @@ export async function resolveWorkspace(req: Request, path: string) {
     }
   }
 
-  const root = await realpath(resolve(dirname(conf.path), "workspaces")).catch((err: NodeJS.ErrnoException) => {
+  const root = await realpath(configuredWorkspaceRoot()).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
     throw err;
   });

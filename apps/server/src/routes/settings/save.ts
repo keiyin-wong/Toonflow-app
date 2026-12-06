@@ -1,5 +1,6 @@
 import u from "@/utils";
 import { Router } from "express";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
@@ -25,6 +26,12 @@ export default router.put("/", validateFields({ expectedRevision: z.number().int
   desktopUpdateCustomUrl: z.string().max(2048).refine(value => !value || u.desktop.isValidUpdateUrl(value),
     "自定义更新源必须是不含账号、查询参数或锚点的 HTTP(S) 地址").optional(),
   mcp: z.object({ enabled: z.boolean().optional(), token: z.string().optional(), port: z.number().int().min(1).max(65535).optional() }).optional(),
+  workspaceRoot: z.string().max(4096).refine(value => !value.trim() || isAbsolute(value.trim()), "工作区根目录必须是绝对路径").optional(),
+  share: z.object({
+    hostEnabled: z.boolean().optional(), hostPassword: z.string().max(200).optional(),
+    server: z.string().max(2048).refine(value => !value.trim() || /^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/i.test(value.trim()), "共享服务器地址必须是 http:// 或 https:// 开头的地址").optional(),
+    password: z.string().max(200).optional(), name: z.string().max(40).optional(),
+  }).optional(),
 })).refine(value => value.desktopUpdateSource !== "custom" || !!value.desktopUpdateCustomUrl, {
   path: ["desktopUpdateCustomUrl"], message: "选择自定义更新源前，请先填写有效地址",
 }) }), async (req, res) => {

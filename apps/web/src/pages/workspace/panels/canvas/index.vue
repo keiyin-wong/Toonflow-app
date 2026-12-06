@@ -133,8 +133,9 @@
 import { t, translate } from "@toonflow/i18n/vue";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
 import axios from "axios";
-import { debounce } from "lodash-es";
+import { debounce, throttle } from "lodash-es";
 import { ElMessage } from "element-plus";
+import { currentShare } from "@/lib/share/session";
 import { actualPlatform, isMobile } from "@/lib/platform";
 import { storeToRefs } from "pinia";
 import { IconUnlink } from "@tabler/icons-vue";
@@ -768,6 +769,7 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
 
 function scheduleCanvasSave() {
   if (saveCancelled) return;
+  shareLocal();
   canvasDirty.value = true;
   saveRevision++;
   if (savePaused) {
@@ -782,6 +784,87 @@ function scheduleCanvasChange() {
   scheduleCanvasSave();
   canvasHistory.record();
 }
+
+// ---- 共享项目：本地改动按条目同步，远端改动合并进画布；见 docs/sharedProjects.md ----
+
+const shareRuntimeFields = new Set(["data", "computedPosition", "handleBounds", "selected", "dimensions", "isParent", "resizing", "dragging", "events", "initialized",
+  "sourceNode", "targetNode", "sourceX", "sourceY", "targetX", "targetY"]);
+let applyingShared = false;
+const shareLocal = throttle(() => {
+  const share = currentShare.value;
+  if (!share || applyingShared || !canvasId.value || !canvasReady.value) return;
+  const snapshot = toObject();
+  share.local(canvasId.value, "canvas", { toonflowCanvas: true, nodes: snapshot.nodes, edges: snapshot.edges });
+}, 120, { leading: false, trailing: true });
+
+/** 把远端字段合并进现有元素：只改变化的键，保留选中、拖动等运行态，节点组件不重建。 */
+function mergeShared(target: Record<string, unknown>, source: Record<string, unknown>, skip: Set<string>) {
+  for (const key of Object.keys(target)) {
+    if (!skip.has(key) && !Object.hasOwn(source, key) && typeof target[key] !== "function") Reflect.deleteProperty(target, key);
+  }
+  for (const [key, value] of Object.entries(source)) {
+    if (skip.has(key)) continue;
+    if (JSON.stringify(target[key]) !== JSON.stringify(value)) target[key] = JSON.parse(JSON.stringify(value));
+  }
+}
+
+function applySharedCanvas(doc: Record<string, unknown>) {
+  const nodes = Array.isArray(doc.nodes) ? doc.nodes as Node[] : [];
+  const edges = Array.isArray(doc.edges) ? doc.edges as Edge[] : [];
+  applyingShared = true;
+  try {
+    flow.setNodes(nodes.map(saved => {
+      const node = findNode(saved.id);
+      if (!node) return { ...JSON.parse(JSON.stringify(saved)), data: JSON.parse(JSON.stringify(saved.data ?? {})) };
+      mergeShared(node as unknown as Record<string, unknown>, saved as unknown as Record<string, unknown>, shareRuntimeFields);
+      node.data ??= {};
+      mergeShared(node.data as Record<string, unknown>, (saved.data ?? {}) as Record<string, unknown>, new Set());
+      return node;
+    }));
+    flow.setEdges(edges.map(saved => {
+      const edge = findEdge(saved.id);
+      if (!edge) return JSON.parse(JSON.stringify(saved));
+      mergeShared(edge as unknown as Record<string, unknown>, saved as unknown as Record<string, unknown>, shareRuntimeFields);
+      edge.data ??= {};
+      mergeShared(edge.data as Record<string, unknown>, (saved.data ?? {}) as Record<string, unknown>, new Set());
+      return edge;
+    }));
+  } finally {
+    // 合并引起的保存监听在下一轮执行，届时内容与服务器一致，不会再发出改动。
+    void nextTick(() => { applyingShared = false; });
+  }
+}
+
+/** 引用的文件下载完成后重新挂载相关节点，让节点重新读取图片、视频。 */
+async function refreshSharedFiles(paths: string[]) {
+  const needles = paths.map(path => JSON.stringify(path).slice(1, -1));
+  const affected = new Set(flow.getNodes.value.filter(node => needles.some(needle => JSON.stringify(node.data ?? {}).includes(needle))).map(node => node.id));
+  if (!affected.size) return;
+  const snapshot = toObject().nodes.filter(node => affected.has(node.id));
+  applyingShared = true;
+  flow.removeNodes([...affected], false, false);
+  await nextTick();
+  flow.addNodes(snapshot);
+  await nextTick();
+  applyingShared = false;
+}
+
+watch([currentShare, canvasId, canvasReady], ([share, path, ready], _previous, onCleanup) => {
+  if (!share || !path || !ready) return;
+  const unbind = share.bind(path, "canvas", {
+    apply: applySharedCanvas,
+    filesArrived: paths => void refreshSharedFiles(paths),
+    removed: () => ElMessage.warning(t`画布“${path}”已被其他成员删除`),
+    snapshot: () => { const snapshot = toObject(); return { toonflowCanvas: true, nodes: snapshot.nodes, edges: snapshot.edges }; },
+  });
+  onCleanup(unbind);
+}, { flush: "post" });
+
+// 在线状态：当前画布与选中的节点，其他成员据此看到你在改哪里。
+watch(() => [props.active, canvasId.value, flow.getSelectedNodes.value.map(node => node.id).join(",")] as const, ([active, path, selected]) => {
+  if (!active || !currentShare.value) return;
+  currentShare.value.setPresence({ doc: path, panel: "canvas", selection: selected ? selected.split(",") : [] });
+}, { flush: "post" });
 
 const elementSaveWatchers = new Map<Node | Edge, () => void>();
 const nodeRuntimeFields = new Set([

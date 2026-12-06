@@ -221,6 +221,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, provi
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { msg, t, translate } from "@toonflow/i18n/vue";
+import { currentShare } from "@/lib/share/session";
 import { capcutMusicEnabled } from "@toonflow/server/capcutMusic";
 import { IconPlayerPauseFilled, IconPlayerPlayFilled } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -613,6 +614,41 @@ function cancelSave() {
   clearTimeout(saveTimer);
   lastSaved = serializeVideo(history.content.value);
 }
+
+// ---- 共享项目：时间线按条目（片段、文字、轨道…）实时同步；见 docs/sharedProjects.md ----
+
+let shareTimer: ReturnType<typeof setTimeout> | undefined;
+let applyingShared = false;
+watch(() => history.content.value, () => {
+  if (applyingShared || !currentShare.value || !projectPath.value) return;
+  clearTimeout(shareTimer);
+  shareTimer = setTimeout(() => {
+    if (projectPath.value) currentShare.value?.local(projectPath.value, "video", history.content.value as unknown as Record<string, unknown>);
+  }, 120);
+});
+
+watch([currentShare, projectPath], ([share, path], _previous, onCleanup) => {
+  if (!share || !path) return;
+  const unbind = share.bind(path, "video", {
+    apply: value => {
+      applyingShared = true;
+      try { history.replace(normalizeDoc(value)); } finally { applyingShared = false; }
+    },
+    filesArrived: () => {
+      refresh.value++;
+      applyingShared = true;
+      try { history.replace({ ...history.content.value }); } finally { applyingShared = false; }
+    },
+    removed: () => ElMessage.warning(t`剪辑工程“${path}”已被其他成员删除`),
+    snapshot: () => history.content.value as unknown as Record<string, unknown>,
+  });
+  onCleanup(unbind);
+});
+
+// 在线状态：正在剪的工程与选中的片段。
+watch(() => [projectPath.value, selection.value.join(",")] as const, ([path, selected]) => {
+  if (path) currentShare.value?.setPresence({ doc: path, panel: "video", selection: selected ? selected.split(",") : [] });
+});
 
 // ---- 播放头 ----
 

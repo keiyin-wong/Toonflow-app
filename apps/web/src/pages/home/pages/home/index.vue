@@ -40,6 +40,7 @@
       </div>
       <div class="previewGrid">
         <projectLaunchCard :disabled="disabled" :loading="loading" @create="emit('create')" />
+        <projectLaunchCard :disabled="disabled" :loading="false" share @create="joinVisible = true" />
         <projectCard v-for="project in recentProjects" :key="project.directory" :project="project" :disabled="disabled" @select="emit('open', project)" />
       </div>
     </section>
@@ -53,6 +54,7 @@
       </div>
     </section>
     <exploreDetail v-if="selectedProjectId" :projectId="selectedProjectId" @close="selectedProjectId = ''" />
+    <shareJoinDialog v-model="joinVisible" @open="openPulled" />
   </div>
 </template>
 
@@ -73,6 +75,7 @@ import http from "@/lib/http";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import projectCard from "../projects/projectCard.vue";
 import projectLaunchCard from "../projects/projectLaunchCard.vue";
+import shareJoinDialog from "../projects/shareJoinDialog.vue";
 import exploreCard from "../explore/exploreCard.vue";
 import exploreDetail from "../explore/exploreDetail.vue";
 
@@ -85,7 +88,12 @@ const emit = defineEmits<{
 }>();
 const workspaceStore = useWorkspaceStore();
 const pageLifetime = new AbortController();
-const recentProjects = computed(() => [...workspaceStore.projectList].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt).slice(0, 3));
+const recentProjects = computed(() => [...workspaceStore.projectList].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt).slice(0, 2));
+const joinVisible = ref(false);
+
+function openPulled(directory: string) {
+  emit("open", { directory, name: directory.split(/[\\/]/).filter(Boolean).at(-1) || directory, lastOpenedAt: Date.now() });
+}
 const exploreProjects = shallowRef<ExploreProject[]>([]);
 const selectedProjectId = ref("");
 const promptWorkspacePicker = ref<InstanceType<typeof workspacePicker>>();

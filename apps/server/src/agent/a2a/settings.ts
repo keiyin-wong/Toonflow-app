@@ -1,10 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "@toonflow/file";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import type { Request } from "express";
 import conf from "@/utils/conf";
 import { getAppOrigin } from "@/utils/mcp/control";
 import { isWithin } from "@/utils/workspace/files";
+import { configuredWorkspaceRoot } from "@/utils/workspace";
 import { getRuntimePlatform } from "@/lib/platform";
 import { thinkingLevels, type ThinkingLevel } from "@/lib/modelReasoning";
 
@@ -43,7 +44,7 @@ export async function resolveA2aWorkspace(path = getA2aSettings().directory) {
   });
   if (!(await stat(directory)).isDirectory()) throw Object.assign(new Error("A2A 工作目录必须是文件夹"), { status: 400 });
   if (getRuntimePlatform().local) return directory;
-  const root = await realpath(resolve(dirname(conf.path), "workspaces")).catch((error: NodeJS.ErrnoException) => {
+  const root = await realpath(configuredWorkspaceRoot()).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return;
     throw error;
   });
