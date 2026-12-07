@@ -21,11 +21,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { IconCube3dSphere } from "@tabler/icons-vue";
-import { ElLoading, ElMessage } from "element-plus";
-import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, useNode, useNodeFiles, useNodeModelSelection, z, type NodeHandle, type NodeData, type NodeAiModel } from "@toonflow/nodes-scaffold/runtime";
+import { ElLoading, ElMessage, ElMessageBox } from "element-plus";
+import { getNodeModelIdentity, getNodeModelKey, nodeEditMessage, nodeSkeleton, useNode, useNodeEditLock, useNodeFiles, useNodeModelSelection, z, type NodeHandle, type NodeData, type NodeAiModel } from "@toonflow/nodes-scaffold/runtime";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import promptInput from "@toonflow/node-shared/promptInput";
@@ -140,11 +140,61 @@ async function loadModel() {
 }
 
 let modelReady = loadModel();
+// 共享项目：导演台开着时宣告正在编辑这个节点；别人在用时可以接手，对方的导演台随之关闭。闲置 5 分钟自动关闭。
+const { lock: editLock, holder: editHolder, claim } = useNodeEditLock();
+let releaseEditor: (() => void) | undefined;
+function claimEditor(takeover = false) {
+  releaseEditor?.();
+  releaseEditor = claim({ label: "导演台", takeover, onExpire: () => {
+    releaseEditor = undefined;
+    if (!editing.value) return;
+    editing.value = false;
+    ElMessage.info("5 分钟没有改动，导演台已关闭");
+  } });
+}
 async function openEditor() {
+  const holder = editHolder.value;
+  if (holder) {
+    if (holder.kind !== "edit") return void ElMessage.warning(nodeEditMessage(holder));
+    try {
+      await ElMessageBox.confirm(`${nodeEditMessage(holder, "")}。接手后对方的导演台会关闭，对方最后一两秒的改动可能来不及同步。`, "导演台正在使用", { confirmButtonText: "接手编辑", cancelButtonText: "取消", type: "info" });
+    } catch { return; }
+    claimEditor(true);
+    // 等对方最后的保存推上来，再读最新的模型文件。
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (data.value.modelPath) {
+      await editLock?.sync([getModelPath()]);
+      modelReady = loadModel();
+    }
+  } else claimEditor();
   if (modelError.value) modelReady = loadModel();
   await modelReady;
   if (!disposed && !modelError.value) editing.value = true;
+  else { releaseEditor?.(); releaseEditor = undefined; }
 }
+watch(editing, open => {
+  if (open) return;
+  releaseEditor?.();
+  releaseEditor = undefined;
+});
+// 别人接手：关掉自己的导演台，已保存的内容都在。
+watch(editHolder, holder => {
+  if (!holder || !editing.value || !releaseEditor) return;
+  releaseEditor();
+  releaseEditor = undefined;
+  editing.value = false;
+  ElMessage.warning(nodeEditMessage(holder, "，导演台已关闭"));
+});
+// 别人保存的模型文件到了本机：没开着导演台时重新读取（宿主不再重挂节点）。
+const watchedModel = (() => { try { return getModelPath(); } catch { return undefined; } })();
+const stopWatchingModel = watchedModel ? editLock?.watchFile(watchedModel, () => {
+  if (editing.value || modelLoading.value || addingMannequin.value) return;
+  modelReady = loadModel();
+}) : undefined;
+onScopeDispose(() => {
+  stopWatchingModel?.();
+  releaseEditor?.();
+});
 
 async function addMannequin() {
   if (modelLoading.value || modelError.value || addingMannequin.value || exportingVideo.value || exportingImage.value || tasks.value.some(task => !task.error)) return;

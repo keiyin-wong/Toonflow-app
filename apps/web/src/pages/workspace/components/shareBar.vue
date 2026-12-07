@@ -47,7 +47,7 @@ import { IconCloudOff, IconLoader2, IconShare } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { errorText, markerName, shareHost, shareSettings, startSync, syncStatus, type SyncProgress } from "@/lib/share/api";
-import { currentShare, encodeDoc, listDocuments, openShare } from "@/lib/share/session";
+import { claimsOf, currentShare, encodeDoc, listDocuments, openShare, type PresenceState } from "@/lib/share/session";
 
 const props = defineProps<{ beforeShare?: () => Promise<void> }>();
 const workspaceStore = useWorkspaceStore();
@@ -77,8 +77,8 @@ const statusText = computed(() => {
 const people = computed(() => {
   const value = session.value;
   if (!value) return [];
-  const describe = (name: string, state: { doc?: string; agent?: boolean } | null | undefined, self = false) =>
-    [self ? `${name}（我）` : name, state?.doc ? `正在看 ${state.doc.split("/").at(-1)!.replace(/\.json$/i, "")}` : "", state?.agent ? "Agent 修改中" : ""].filter(Boolean).join(" · ");
+  const describe = (name: string, state: PresenceState | null | undefined, self = false) =>
+    [...new Set([self ? `${name}（我）` : name, state?.doc ? `正在看 ${state.doc.split("/").at(-1)!.replace(/\.json$/i, "")}` : "", ...claimsOf(state).map(claim => claim.kind === "generate" ? "正在生成" : claim.kind === "agent" ? "Agent 修改中" : `正在编辑${claim.label}`), state?.agent ? "Agent 修改中" : ""])].filter(Boolean).join(" · ");
   return [
     { clientId: "self", name: value.name, color: value.color, agent: false, title: describe(value.name, null, true) },
     ...value.peers.value.map(peer => ({ clientId: peer.clientId, name: peer.name, color: peer.color, agent: !!peer.state?.agent, title: describe(peer.name, peer.state) })),

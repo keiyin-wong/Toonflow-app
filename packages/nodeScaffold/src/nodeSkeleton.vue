@@ -1,7 +1,7 @@
 <template>
   <div v-if="documentTarget" class="nodeDocumentPlaceholder" :style="canvasSize" aria-hidden="true" />
   <teleport :to="documentTarget ?? 'body'" :disabled="!documentTarget">
-  <div ref="skeletonElement" v-bind="$attrs" class="nodeSkeleton" :class="{ documentNode: documentTarget, resized: !!resizedStyle.height, resizing: !!resize }" :style="resizedStyle" @wheel.capture="zoomCanvas" @dblclick.stop="focusNode" @contextmenu="documentTarget && openMenu($event)">
+  <div ref="skeletonElement" v-bind="$attrs" class="nodeSkeleton" :class="{ documentNode: documentTarget, resized: !!resizedStyle.height, resizing: !!resize, editLocked: !!editHolder }" :style="[resizedStyle, editHolder ? { '--edit-holder': editHolder.color } : {}]" @focusin="onEditFocusIn" @focusout="onEditFocusOut" @beforeinput.capture="blockLockedInput" @paste.capture="blockLockedInput" @drop.capture="blockLockedInput" @wheel.capture="zoomCanvas" @dblclick.stop="focusNode" @contextmenu="documentTarget && openMenu($event)">
     <el-dropdown
       v-if="!readOnly"
       ref="menu"
@@ -105,6 +105,11 @@
         @keydown.enter.stop.prevent="editLabel">
         {{ label }}
       </span>
+      <span v-if="editHolder" class="editHolder" role="status">
+        <template v-if="editHolder.kind === 'generate'">{{ editHolder.name }} 正在生成</template>
+        <template v-else-if="editHolder.kind === 'agent'">{{ editHolder.name }} 的 Agent 正在修改</template>
+        <template v-else>{{ editHolder.name }} 正在编辑</template>
+      </span>
       <div v-if="!readOnly" class="nodeActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
         <el-button
           :icon="IconRefresh"
@@ -191,13 +196,14 @@ import {
   IconCircleDot,
   IconLoader2,
 } from "@tabler/icons-vue";
-import { ElCard, ElButton, ElDivider, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage } from "element-plus";
+import { ElCard, ElButton, ElDivider, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElMessageBox } from "element-plus";
 import type { DropdownInstance } from "element-plus";
 import { getAssetOutputs, validateConnection } from "./connection";
 import { useNodeEvent } from "./nodeEvent";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
 import type { NodeOutput } from "./values";
 import type { NodeDocumentContext } from "./nodeDocument";
+import { nodeEditMessage, useNodeEditLock, type NodeEditHolder } from "./nodeEditLock";
 
 defineOptions({ inheritAttrs: false });
 
@@ -274,6 +280,77 @@ onScopeDispose(() => {
   documentContext.mounts.delete(nodeId);
   documentContext.targets.delete(nodeId);
 });
+// 共享项目：光标进到节点里的输入框就宣告正在编辑这个节点，别人那边只读、实时看到改动；离开输入框 3 秒后放开。
+const editLock = props.readOnly ? undefined : useNodeEditLock(nodeId);
+const editHolder = computed(() => editLock?.holder.value ?? null);
+let releaseFocusClaim: (() => void) | undefined;
+let focusReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+let askingTakeover = false;
+const isEditable = (target: EventTarget | null): target is HTMLElement => target instanceof HTMLElement
+  && (target.isContentEditable || target.matches("input, textarea, select") || ["textbox", "combobox", "slider", "spinbutton"].includes(target.getAttribute("role") ?? ""));
+function blurInsideNode() {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && skeletonElement.value?.contains(active)) active.blur();
+}
+function dropFocusClaim() {
+  clearTimeout(focusReleaseTimer);
+  focusReleaseTimer = undefined;
+  releaseFocusClaim?.();
+  releaseFocusClaim = undefined;
+}
+function claimFocus(takeover = false) {
+  releaseFocusClaim ??= editLock!.claim({ takeover, onExpire: () => {
+    releaseFocusClaim = undefined;
+    blurInsideNode();
+    ElMessage.info("5 分钟没有改动，已放开这个节点的编辑");
+  } });
+}
+function onEditFocusIn(event: FocusEvent) {
+  if (!editLock?.lock || !isEditable(event.target)) return;
+  const holder = editHolder.value;
+  if (holder) {
+    event.target.blur();
+    void askTakeover(holder, event.target);
+    return;
+  }
+  clearTimeout(focusReleaseTimer);
+  focusReleaseTimer = undefined;
+  claimFocus();
+}
+// 不经过聚焦就写进来的输入（拖入文字、脚本插入）也拦下。
+function blockLockedInput(event: Event) {
+  if (!editHolder.value || !(event.target instanceof Element) || !event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  blurInsideNode();
+}
+function onEditFocusOut(event: FocusEvent) {
+  if (!releaseFocusClaim) return;
+  if (event.relatedTarget instanceof Node && skeletonElement.value?.contains(event.relatedTarget)) return;
+  clearTimeout(focusReleaseTimer);
+  focusReleaseTimer = setTimeout(dropFocusClaim, 3000);
+}
+async function askTakeover(holder: NodeEditHolder, target: HTMLElement) {
+  if (holder.kind !== "edit") return void ElMessage.warning(nodeEditMessage(holder));
+  if (askingTakeover) return;
+  askingTakeover = true;
+  try {
+    await ElMessageBox.confirm(`${nodeEditMessage(holder, "，现在只能查看")}。接手后对方那边变为只读，对方最后一两秒的输入可能来不及同步。`, "节点正在编辑", { confirmButtonText: "接手编辑", cancelButtonText: "取消", type: "info" });
+  } catch { return; } finally { askingTakeover = false; }
+  const current = editHolder.value;
+  if (current && current.kind !== "edit") return void ElMessage.warning(nodeEditMessage(current));
+  dropFocusClaim();
+  claimFocus(true);
+  target.focus();
+}
+// 别人接手（或几乎同时开始而更早）：自己转为只读。
+watch(editHolder, holder => {
+  if (!holder || !releaseFocusClaim) return;
+  dropFocusClaim();
+  blurInsideNode();
+  ElMessage.warning(nodeEditMessage(holder, "，已转为只读"));
+});
+onScopeDispose(dropFocusClaim);
 const selectionConnection = inject<ShallowRef<NodeConnectionFeedback | undefined> | undefined>("selectionConnection", undefined);
 const nodeEvent = useNodeEvent();
 if (!props.readOnly) node.isValidTargetPos = (...args) => !props.readOnly && nodeEvent.emit("canConnect", ...args);
@@ -706,6 +783,11 @@ watch(
     }
   }
 
+  &.editLocked {
+    .contentCard { outline: 2px solid var(--edit-holder); outline-offset: 2px; }
+    :deep(:is(input, textarea, select, [contenteditable="true"])) { cursor: not-allowed; }
+  }
+
   &:hover .cardContainer .nodeHandle .handleIcon {
     opacity: 1;
   }
@@ -768,6 +850,21 @@ watch(
       &:active {
         cursor: grabbing;
       }
+    }
+
+    .editHolder {
+      flex-shrink: 1;
+      min-width: 0;
+      max-width: 60%;
+      overflow: hidden;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--edit-holder);
+      color: #fff;
+      font-size: 11px;
+      line-height: 18px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .labelInput {

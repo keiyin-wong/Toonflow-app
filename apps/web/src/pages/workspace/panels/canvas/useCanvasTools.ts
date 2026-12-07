@@ -11,6 +11,7 @@ import { confirmPluginInstall } from "@/lib/pluginInstallConfirmation";
 import { openPluginUploadKey } from "@/components/settings/panels/pluginMarket/marketUpload";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
+import { claimAction, claimNode, nodeEditor } from "@/lib/share/session";
 import { arrangeCanvas } from "./arrangeCanvas";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
 
@@ -55,6 +56,12 @@ export function useCanvasTools(options: {
     const node = flow.findNode(nodeId);
     if (!node) throw new Error(`节点不存在：${nodeId}`);
     return node;
+  }
+
+  /** 共享项目里别人正在编辑、生成这个节点时 Agent 不改，直接告诉它原因。 */
+  function assertNodeFree(nodeId: string) {
+    const editor = nodeEditor(nodeId);
+    if (editor) throw new Error(`${editor.name} ${claimAction(editor)}节点 ${nodeId}，等对方完成后再修改；可以先改别的节点`);
   }
 
   function nodeInfo(nodeId: string) {
@@ -214,6 +221,7 @@ export function useCanvasTools(options: {
         const { nodeIds } = canvasSchemas.deleteNodes.parse(request.args);
         const idSet = new Set(nodeIds);
         const nodes = nodeIds.map(findNode);
+        nodeIds.forEach(assertNodeFree);
         nodes.forEach(node => {
           if (node.deletable === false) throw new Error(`节点不允许删除：${node.id}`);
           if (flow.getNodes.value.some(item => item.parentNode === node.id && !idSet.has(item.id))) {
@@ -240,7 +248,7 @@ export function useCanvasTools(options: {
       }
       case "renameNodes": {
         const { renames } = canvasSchemas.renameNodes.parse(request.args);
-        renames.forEach(rename => findNode(rename.nodeId));
+        renames.forEach(rename => { findNode(rename.nodeId); assertNodeFree(rename.nodeId); });
         renames.forEach(rename => flow.updateNodeData(rename.nodeId, { label: rename.label }));
         await nextTick();
         return { nodes: renames.map(rename => nodeInfo(rename.nodeId)) };
@@ -316,7 +324,10 @@ export function useCanvasTools(options: {
       case "nodeTools": {
         const args = canvasSchemas.nodeTools.parse(request.args);
         if (!isNodeToolAllowed(args.name, agentNodeToolPermissions.value)) throw new Error(`Agent 已禁止调用节点函数 ${args.name}，请在顶部节点工具控制中调整权限`);
-        return getNodeTools().call(args, signal);
+        assertNodeFree(args.nodeId);
+        // 调用期间别人那边显示「X 的 Agent 正在修改」，不能同时改这个节点。
+        const release = claimNode(args.nodeId, { label: "Agent", kind: "agent", idle: false });
+        try { return await getNodeTools().call(args, signal); } finally { release(); }
       }
       default: throw new Error(`未知画布操作：${request.name}`);
     }

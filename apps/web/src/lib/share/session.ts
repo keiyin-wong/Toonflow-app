@@ -7,7 +7,21 @@ import { colorOf, errorText, hostRequest, markerName, pullFiles, pushFiles, shar
 import { decode, diff, encode, filePaths, type Entries, type Op } from "./entries";
 
 export type DocKind = "canvas" | "video";
-export type PresenceState = { doc?: string; panel?: DocKind; selection?: string[]; agent?: boolean };
+/** 编辑宣告：正在编辑（edit）、正在生成（generate）或 Agent 正在修改（agent）某个节点，别人据此只读；先开始的优先。 */
+export type EditKind = "edit" | "generate" | "agent";
+export type EditClaim = { key: string; label: string; since: number; kind?: EditKind };
+export type PresenceState = { doc?: string; panel?: DocKind; selection?: string[]; agent?: boolean; editing?: EditClaim[] | EditClaim | null };
+/**
+ * idle：没有改动超过 IDLE_RELEASE_MS 时自动撤销并调用 onExpire（生成、Agent 修改传 false，跑多久都不放）；
+ * takeover：接手别人的编辑，排到对方前面，对方那边随之变为只读。
+ */
+export type ClaimOptions = { label?: string; kind?: EditKind; idle?: boolean; takeover?: boolean; onExpire?: () => void };
+type ClaimHolder = { label: string; kind: EditKind; idle: boolean; onExpire?: () => void };
+export const IDLE_RELEASE_MS = 5 * 60 * 1000;
+export const nodeLockKey = (nodeId: string) => `node:${nodeId}`;
+export const claimsOf = (state: PresenceState | null | undefined): EditClaim[] => !state?.editing ? [] : Array.isArray(state.editing) ? state.editing : [state.editing];
+/** 宣告在别人那里显示的动作。 */
+export const claimAction = (claim: { kind?: EditKind }) => claim.kind === "generate" ? "正在生成" : claim.kind === "agent" ? "的 Agent 正在修改" : "正在编辑";
 export type Peer = { clientId: string; name: string; color: string; state: PresenceState | null };
 export type DocAdapter = {
   /** 把合并后的整份文档应用到面板（远端改动、连接后的服务器版本）。 */
@@ -53,6 +67,8 @@ export class ShareSession {
   readonly error = ref("");
   readonly peers = ref<Peer[]>([]);
   readonly projectName = ref("");
+  /** 自己当前的编辑宣告；别人谁优先要和它比较，所以是响应式的。 */
+  readonly ownClaims = shallowRef<EditClaim[]>([]);
   readonly name: string;
   readonly color: string;
   clientId = "";
@@ -71,6 +87,9 @@ export class ShareSession {
   private writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pushQueue = new Set<string>();
   private pushTimer?: ReturnType<typeof setTimeout>;
+  private pushing: Promise<unknown> = Promise.resolve();
+  private claims = new Map<string, { since: number; active: number; holders: Set<ClaimHolder> }>();
+  private idleTimer?: ReturnType<typeof setInterval>;
   private stopWatching: () => void;
   private closed = false;
   private files: ReturnType<typeof useWorkspaceFiles>;
@@ -186,6 +205,7 @@ export class ShareSession {
     clearTimeout(this.pushTimer);
     clearInterval(this.heartbeat);
     clearInterval(this.syncTimer);
+    clearInterval(this.idleTimer);
     this.writeTimers.forEach(timer => clearTimeout(timer));
     this.events?.close();
     this.events = null;
@@ -248,6 +268,10 @@ export class ShareSession {
     const before = this.display(key);
     const ops = diff(before, encodeDoc(kind, doc));
     if (!ops.length) return true;
+    for (const op of ops) {
+      const node = /^nodes\/(.+)$/.exec(op.k)?.[1];
+      if (node) this.touch(nodeLockKey(node));
+    }
     this.send(key, ops);
     // 文档里新出现的文件路径立即推送，别人收到条目时文件已在服务器上（或很快到达）。
     const known = filePaths(before.values());
@@ -276,10 +300,17 @@ export class ShareSession {
   private flushPushes() {
     clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => {
+      this.pushTimer = undefined;
       const paths = [...this.pushQueue];
       this.pushQueue.clear();
-      if (paths.length) void pushFiles(this.directory, paths, this.clientId).catch(error => { this.error.value = errorText(error, "文件上传失败"); });
+      if (paths.length) this.pushing = pushFiles(this.directory, paths, this.clientId).catch(error => { this.error.value = errorText(error, "文件上传失败"); });
     }, 300);
+  }
+
+  /** 排队中和正在上传的文件都推完。 */
+  private async pushed() {
+    for (let tries = 0; this.pushTimer && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+    await this.pushing;
   }
 
   /** 应用合并结果：绑定了面板就交给面板，否则写回本地文件。 */
@@ -334,6 +365,8 @@ export class ShareSession {
           if (kind) return void this.local(key, kind, doc);
         } catch { /* 不是 JSON，按普通文件推送 */ }
       }
+      const node = /^assets\/([^/]+)\//.exec(path)?.[1];
+      if (node) this.touch(nodeLockKey(node));
       this.pushQueue.add(path);
       this.flushPushes();
     } else if (change.type === "rename") {
@@ -407,6 +440,11 @@ export class ShareSession {
     }
   }
 
+  /** 立即下载这些文件的服务器版本（开始编辑前确认拿到的是最新的）。 */
+  async sync(paths: string[]) {
+    await this.pull(paths);
+  }
+
   private async pull(paths: string[]) {
     try {
       const { pulled } = await pullFiles(this.directory, paths);
@@ -427,6 +465,79 @@ export class ShareSession {
     clearTimeout(this.agentTimer);
     if (!this.presence.agent) this.setPresence({ agent: true });
     this.agentTimer = setTimeout(() => this.setPresence({ agent: false }), 4000);
+  }
+
+  /**
+   * 宣告正在编辑某个对象（节点用 nodeLockKey）：别人那边只读。同一对象可以同时有多处宣告（输入框、编辑窗口、生成），
+   * 全部释放后才撤销；释放函数等刚保存的内容推上服务器后再撤销，别人接手时拿到的是最后一版。
+   */
+  claimEdit(key: string, options: ClaimOptions = {}) {
+    let entry = this.claims.get(key);
+    const ahead = options.takeover ? this.editorOf(key) : null;
+    if (!entry) {
+      entry = { since: Date.now(), active: Date.now(), holders: new Set() };
+      this.claims.set(key, entry);
+    }
+    if (ahead) entry.since = Math.min(entry.since, ahead.claim.since - 1);
+    const holder: ClaimHolder = { label: options.label ?? "节点", kind: options.kind ?? "edit", idle: options.idle !== false, onExpire: options.onExpire };
+    entry.holders.add(holder);
+    entry.active = Date.now();
+    this.publishClaims();
+    this.idleTimer ??= setInterval(() => this.expireIdle(), 15000);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      void this.pushed().then(() => {
+        const current = this.claims.get(key);
+        if (!current?.holders.delete(holder)) return;
+        if (!current.holders.size) this.claims.delete(key);
+        this.publishClaims();
+      });
+    };
+  }
+
+  /** 有改动（文档条目、节点文件）时刷新闲置计时。 */
+  touch(key: string) {
+    const entry = this.claims.get(key);
+    if (entry) entry.active = Date.now();
+  }
+
+  private expireIdle() {
+    const expired: ClaimHolder[] = [];
+    for (const [key, entry] of this.claims) {
+      if (Date.now() - entry.active < IDLE_RELEASE_MS || [...entry.holders].some(holder => !holder.idle)) continue;
+      this.claims.delete(key);
+      expired.push(...entry.holders);
+    }
+    if (!this.claims.size) { clearInterval(this.idleTimer); this.idleTimer = undefined; }
+    if (!expired.length) return;
+    this.publishClaims();
+    for (const holder of expired) holder.onExpire?.();
+  }
+
+  private publishClaims() {
+    const rank: EditKind[] = ["agent", "generate", "edit"];
+    const claims = [...this.claims].map(([key, entry]) => {
+      // 生成、Agent 修改比普通编辑更值得告诉别人。
+      const holder = [...entry.holders].sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind))[0]!;
+      return { key, label: holder.label, since: entry.since, kind: holder.kind };
+    });
+    this.ownClaims.value = claims;
+    this.setPresence({ editing: claims.length ? claims : null });
+  }
+
+  /** 正在编辑这个对象、并且优先于自己的人；没有时为 null。先开始的优先，同时开始的按 clientId 定先后。 */
+  editorOf(key: string) {
+    const mine = this.ownClaims.value.find(claim => claim.key === key);
+    let found: (Peer & { claim: EditClaim }) | null = null;
+    for (const peer of this.peers.value) {
+      const claim = claimsOf(peer.state).find(item => item.key === key);
+      if (!claim) continue;
+      if (mine && (mine.since < claim.since || (mine.since === claim.since && this.clientId < peer.clientId))) continue;
+      if (!found || claim.since < found.claim.since) found = { ...peer, claim };
+    }
+    return found;
   }
 
   setPresence(patch: PresenceState) {
@@ -476,6 +587,18 @@ export async function listDocuments(files: ReturnType<typeof useWorkspaceFiles>)
 
 /** 当前打开的共享项目会话；不是共享项目时为 null。 */
 export const currentShare = shallowRef<ShareSession | null>(null);
+
+/** 共享项目里别人正在用这个节点（优先于自己）；不是共享项目、没连上或没人用时为 null。 */
+export function nodeEditor(nodeId: string) {
+  const share = currentShare.value;
+  const peer = share?.online ? share.editorOf(nodeLockKey(nodeId)) : null;
+  return peer ? { name: peer.name, color: peer.color, kind: peer.claim.kind ?? "edit" } : null;
+}
+
+/** 宣告自己正在用这个节点；不是共享项目时什么都不做。 */
+export function claimNode(nodeId: string, options?: ClaimOptions) {
+  return currentShare.value?.claimEdit(nodeLockKey(nodeId), options) ?? (() => {});
+}
 
 export async function readMarker(directory: string) {
   try {

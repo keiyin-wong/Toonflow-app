@@ -7,16 +7,16 @@
     :downloadUrl="downloadUrl"
     :downloadName="`${nodeProps.label || '文本'}.md`"
     :bottomWidth="660"
-    @fullscreen="fullscreen = true; editing = true">
+    @fullscreen="openEditor(true)">
     <div class="textContent" :class="{ empty: !outputs.text.value.trim(), resized }">
       <el-alert v-if="documentState.error" :title="documentState.error" type="error" :closable="false" showIcon>
-        <el-button text size="small" :disabled="generating || textReloading" @click="editing = true">查看并复制当前正文</el-button>
+        <el-button text size="small" :disabled="generating || textReloading" @click="openEditor()">查看并复制当前正文</el-button>
         <el-button text size="small" :disabled="generating" :loading="textReloading" @click="reloadText">重新读取磁盘</el-button>
       </el-alert>
       <div v-if="outputs.text.value.trim() && previewReady" class="textPreview nopan nowheel" aria-label="文本内容">
         <markdownPreview :modelValue="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="previewReady" />
       </div>
-      <el-button class="editButton nodrag nopan" :icon="IconEdit" :disabled="generating || !textReady" text @dblclick.stop @click.stop="editing = true">编辑</el-button>
+      <el-button class="editButton nodrag nopan" :icon="IconEdit" :disabled="generating || !textReady" text @dblclick.stop @click.stop="openEditor()">编辑</el-button>
     </div>
     <template #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
@@ -45,17 +45,30 @@
     </template>
   </nodeSkeleton>
   <el-dialog v-model="editing" title="编辑文本" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
+    <div v-if="readOnly" class="readOnlyBar" role="status">
+      <template v-if="editHolder">
+        <i :style="{ background: editHolder.color }" />
+        <span v-if="editHolder.kind === 'generate'">{{ editHolder.name }} 正在生成，这里只读，生成完成后显示结果。</span>
+        <span v-else-if="editHolder.kind === 'agent'">{{ editHolder.name }} 的 Agent 正在修改，这里只读。</span>
+        <span v-else>{{ editHolder.name }} 正在编辑，这里只读并实时显示对方的改动。</span>
+        <el-button v-if="editHolder.kind === 'edit'" size="small" type="primary" :loading="claiming" @click="takeOver">接手编辑</el-button>
+      </template>
+      <template v-else>
+        <span>{{ idleReleased ? "5 分钟没有改动，已放开编辑。" : "对方已关闭编辑，现在可以编辑。" }}</span>
+        <el-button size="small" type="primary" :loading="claiming" @click="startEditing">开始编辑</el-button>
+      </template>
+    </div>
     <div class="textEditor" :class="{ fullscreen }">
-      <markdownEditor v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
+      <markdownEditor v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error || readOnly" ariaLabel="编辑文本内容" />
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue";
+import { computed, inject, onMounted, onScopeDispose, ref, watch } from "vue";
 import { ElAlert, ElButton, ElCard, ElDialog, ElOption, ElOptionGroup, ElMessage, ElMessageBox } from "element-plus";
 import { IconEdit, IconFileText, IconSparkles, IconArrowUp } from "@tabler/icons-vue";
-import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeAiModel, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { getNodeModelIdentity, getNodeModelKey, nodeEditMessage, nodeSkeleton, nodeTools, useNode, useNodeEditLock, useNodeModelSelection, z, type NodeAiModel, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
@@ -211,6 +224,104 @@ nodeEvent.on("copy", () => {
   return { textPath: undefined, textSnapshot: outputs.value.text.value };
 });
 
+// 共享项目：正文窗口开着时宣告正在编辑这个节点，别人打开时只读、实时看到改动；对方关掉或闲置 5 分钟后可以接着编辑。
+const { lock: editLock, holder: editHolder, claim } = useNodeEditLock();
+const readOnly = ref(false);
+const idleReleased = ref(false);
+const claiming = ref(false);
+let releaseBody: (() => void) | undefined;
+function claimBody(takeover = false) {
+  releaseBody?.();
+  idleReleased.value = false;
+  releaseBody = claim({ label: "文本", takeover, onExpire: () => {
+    releaseBody = undefined;
+    if (!editing.value) return;
+    readOnly.value = true;
+    idleReleased.value = true;
+  } });
+}
+function dropBody() {
+  releaseBody?.();
+  releaseBody = undefined;
+}
+function openEditor(full = false) {
+  readOnly.value = !!editHolder.value;
+  idleReleased.value = false;
+  if (!readOnly.value) claimBody();
+  if (full) fullscreen.value = true;
+  editing.value = true;
+}
+watch(editing, open => {
+  if (open) return;
+  dropBody();
+  readOnly.value = false;
+});
+// 别人接手（或几乎同时打开而更早）：转为只读，已输入的内容都已保存。
+watch(editHolder, holder => {
+  if (!holder || !editing.value || readOnly.value || !releaseBody) return;
+  dropBody();
+  readOnly.value = true;
+  ElMessage.warning(nodeEditMessage(holder, "，已转为只读"));
+});
+/** 换成磁盘上的版本（别人保存的）；不触发保存。 */
+function showSnapshot(snapshot: NonNullable<typeof textSnapshot>) {
+  textReady.value = false;
+  textSnapshot = snapshot;
+  outputs.value.text.value = snapshot.text;
+  textReady.value = true;
+}
+async function loadLatest() {
+  await editLock?.sync([textPath]);
+  await textSaving.catch(() => {});
+  showSnapshot(await textFiles.readTextSnapshot(textPath));
+  documentState.dirty = false;
+  documentState.error = "";
+}
+async function startEditing() {
+  if (editHolder.value || claiming.value) return;
+  claiming.value = true;
+  try {
+    claimBody();
+    await loadLatest();
+    readOnly.value = false;
+  } catch (error) {
+    dropBody();
+    ElMessage.error(error instanceof Error ? error.message : "文本读取失败");
+  } finally { claiming.value = false; }
+}
+async function takeOver() {
+  const holder = editHolder.value;
+  if (!holder || claiming.value) return;
+  const confirmed = await ElMessageBox.confirm(`${nodeEditMessage(holder, "")}。接手后对方那边变为只读，对方最后一两秒的输入可能来不及同步。`, "接手编辑", {
+    confirmButtonText: "接手编辑", cancelButtonText: "取消", type: "info",
+  }).then(() => true, () => false);
+  if (!confirmed || !editing.value) return;
+  claiming.value = true;
+  try {
+    claimBody(true);
+    // 等对方最后的保存推上服务器再拉取。
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    await loadLatest();
+    readOnly.value = false;
+  } catch (error) {
+    dropBody();
+    ElMessage.error(error instanceof Error ? error.message : "文本读取失败");
+  } finally { claiming.value = false; }
+}
+// 别人保存的正文到了本机：没在编辑时换成新版本（宿主不再重挂节点，只读窗口不会被关掉）。
+const stopWatchingText = editLock?.watchFile(textPath, () => {
+  if (!textReady.value || generating.value || textReloading.value || documentState.dirty || (editing.value && !readOnly.value)) return;
+  textFiles.readTextSnapshot(textPath).then(snapshot => {
+    if (documentState.dirty || (editing.value && !readOnly.value)) return;
+    if (snapshot.text === outputs.value.text.value) textSnapshot = snapshot;
+    else showSnapshot(snapshot);
+  }).catch(error => ElMessage.error(error instanceof Error ? error.message : "文本读取失败"));
+});
+onScopeDispose(() => {
+  stopWatchingText?.();
+  dropBody();
+});
+
 onMounted(loadModels);
 
 async function loadModels() {
@@ -232,6 +343,7 @@ async function loadModels() {
 async function generateText() {
   const choice = selectedModel.value;
   if (!textReady.value || generating.value || !choice || !prompt.value.trim()) return;
+  if (editHolder.value) return void ElMessage.warning(nodeEditMessage(editHolder.value));
   generating.value = true;
   let text = "";
   try {
@@ -275,6 +387,21 @@ nodeTools.register({
 </script>
 
 <style lang="scss" scoped>
+.readOnlyBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-color-warning-light-9);
+  font-size: 12px;
+
+  i { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
+  span { flex: 1; }
+}
+
 .textEditor {
   height: min(560px, calc(100dvh - 144px));
   min-height: 0;

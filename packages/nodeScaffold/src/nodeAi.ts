@@ -5,6 +5,7 @@ import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { MediaGenerationRequest, MediaModel } from "@toonflow/tools-scaffold/runtime";
 import type { NodeOutput } from "./values";
 import { readNodeModels, subscribeNodeModels } from "./modelCatalog";
+import { nodeEditMessage, useNodeEditLock } from "./nodeEditLock";
 export { invalidateNodeModels, readNodeModels, subscribeNodeModels } from "./modelCatalog";
 
 export type NodeAiModel = {
@@ -292,6 +293,16 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     }).catch(() => {});
   });
   onScopeDispose(unsubscribe);
+  // 共享项目：生成期间宣告「正在生成」，别人不能同时改这个节点；别人在编辑时不开始生成。
+  const editLock = useNodeEditLock();
+  function generating<A extends unknown[], R>(run: (...args: A) => Promise<R>, check = true) {
+    return async (...args: A) => {
+      const holder = editLock.holder.value;
+      if (check && holder) throw new Error(nodeEditMessage(holder, "，完成后再生成"));
+      const release = editLock.claim({ label: "生成", kind: "generate", idle: false });
+      try { return await run(...args); } finally { release(); }
+    };
+  }
 
   async function getModels(signal?: AbortSignal, fresh = false) {
     loadedTypes.add("language");
@@ -511,5 +522,10 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     return { text, ...(reasoning ? { reasoning } : {}) };
   }
 
-  return { getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, generate };
+  return {
+    getModels, getMediaModels, getMediaPrice, cancelMedia,
+    generateImage: generating(generateImage), generateVideo: generating(generateVideo), generateAudio: generating(generateAudio),
+    // 已提交的任务恢复查询时不再拦，只宣告。
+    resumeMedia: generating(resumeMedia, false), generate: generating(generate),
+  };
 }

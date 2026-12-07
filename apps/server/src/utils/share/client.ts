@@ -1,5 +1,6 @@
 // 共享项目在本机一侧的文件同步：推送本地新文件、下载服务器上的文件、全量对账。结构文档由浏览器实时同步，这里跳过。
 import { randomUUID } from "node:crypto";
+import { watch } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeAtomic } from "@toonflow/file";
 import conf from "@/utils/conf";
@@ -244,6 +245,47 @@ export function startSync(directory: string, from?: string) {
   });
   jobs.set(directory, { promise, progress });
   return progress;
+}
+
+const watchers = new Map<string, { close(): void; expires: number }>();
+// 浏览器每 30 秒对账一次即续期；页面关掉后约 90 秒停止盯目录。
+setInterval(() => {
+  for (const [directory, entry] of watchers) if (Date.now() > entry.expires) { entry.close(); watchers.delete(directory); }
+}, 30000).unref();
+
+/**
+ * 共享项目在浏览器里开着时盯住项目目录：服务端写入的文件（Agent 改文件、生成结果落盘、导出）立即推送，不等下一次对账。
+ * 页面经工作区接口写的文件浏览器已经推过，这里再推一次时哈希相同会跳过；下载回来的文件同理。
+ */
+export function watchProject(directory: string) {
+  const existing = watchers.get(directory);
+  if (existing) { existing.expires = Date.now() + 90000; return; }
+  const paths = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = async () => {
+    const ready: string[] = [];
+    // 还在写的文件（导出视频）等写完再推：修改时间 2 秒内的留到下一轮。
+    for (const path of paths) {
+      const info = await stat(absolute(directory, path)).catch(() => null);
+      if (!info?.isFile()) paths.delete(path);
+      else if (Date.now() - info.mtimeMs >= 2000) { ready.push(path); paths.delete(path); }
+    }
+    if (paths.size) timer = setTimeout(() => void flush(), 2000);
+    // 已转为本地项目（没有标记文件）时不再推送。
+    if (ready.length) await pushFiles(directory, ready).catch(error => { if ((error as { status?: number }).status !== 404) console.error("共享文件推送失败", directory, error); });
+  };
+  let watcher: ReturnType<typeof watch>;
+  try { watcher = watch(directory, { recursive: true }); } catch { return; }
+  watcher.on("change", (_type, name) => {
+    const path = typeof name === "string" ? cleanPath(name) : null;
+    if (!path || path === markerName) return;
+    paths.add(path);
+    clearTimeout(timer);
+    timer = setTimeout(() => void flush(), 2000);
+  });
+  const close = () => { clearTimeout(timer); watcher.close(); };
+  watcher.on("error", () => { close(); watchers.delete(directory); });
+  watchers.set(directory, { close, expires: Date.now() + 90000 });
 }
 
 export function syncStatus(directory: string) {

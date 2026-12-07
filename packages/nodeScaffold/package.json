@@ -20,7 +20,8 @@
     "./nodeServer": "./src/nodeServer.ts",
     "./serverClient": "./src/serverClient.ts",
     "./workspaceFiles": "./src/workspaceFiles.ts",
-    "./nodeTools": "./src/nodeTools.ts"
+    "./nodeTools": "./src/nodeTools.ts",
+    "./nodeEditLock": "./src/nodeEditLock.ts"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit"

@@ -1,22 +1,32 @@
 <template>
   <nodeSkeleton v-bind="nodeProps" class="trumanMapNode" :topVisible="false" :fullscreenVisible="false">
-    <button type="button" class="sceneCover nodrag nopan" :disabled="saving || closing" aria-label="打开 TrumanMap 场景编辑器" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @click.stop="openEditor">
+    <button type="button" class="sceneCover nodrag nopan" :disabled="saving || closing" aria-label="打开 TrumanMap 场景编辑器" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @click.stop="openEditor(true)">
       <icon-cube-3d-sphere :size="46" stroke="1.2" />
       <span>{{ sceneLoading ? "正在载入场景" : "打开场景编辑器" }}</span>
     </button>
     <p v-if="errorMessage && !editing" class="nodeError" role="alert">{{ errorMessage }}</p>
   </nodeSkeleton>
   <el-dialog v-if="editing || closing" :modelValue="editing" class="trumanMapDialog" fullscreen appendToBody :destroyOnClose="true" :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" :beforeClose="closeEditor" @closed="closing = false">
+    <div v-if="readOnly" class="trumanMapReadOnly" role="status">
+      <template v-if="lockHolder">
+        <i :style="{ background: lockHolder.color }" />
+        <template v-if="lockHolder.kind === 'generate'">只读：{{ lockHolder.name }} 正在生成，完成后这里自动更新。</template>
+        <template v-else-if="lockHolder.kind === 'agent'">只读：{{ lockHolder.name }} 的 Agent 正在修改，完成后这里自动更新。</template>
+        <template v-else>只读：{{ lockHolder.name }} 正在编辑，你这边的改动不会保存；对方保存后这里几秒内自动更新。</template>
+        <button v-if="lockHolder.kind === 'edit'" type="button" :disabled="claiming" @click="takeOver">接手编辑</button>
+      </template>
+      <template v-else>{{ idleReleased ? "5 分钟没有改动，已放开编辑。" : "对方已关闭编辑器，现在可以编辑。" }}<button type="button" :disabled="claiming" @click="startEditing">开始编辑</button></template>
+    </div>
     <sceneStudio ref="editor" v-model="document" :loadModel="loadModel" :prepareAsset="prepareAsset" :importModel="importModel" :saving="saving" :statusMessage="statusMessage" :error="errorMessage" :aiModels="aiModels" :modelsLoading="modelsLoading" :generateAi="generateAi" :saveAi="saveAi" :generateText="generateText" :listSkills="listSkills" :conversationStore="conversationStore" :canSnapshotRuntime="canSnapshotRuntime" :exportCanvas="project ? undefined : exportCanvas" :exportAssets="project?.saveAssets" :chooseAssetFolder="project?.chooseAssetFolder" :upstreamText="upstreamText" @loadModels="loadModels" @save="saveScene" @close="project ? closeProject() : closeEditor()" />
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from "vue";
-import { ElDialog } from "element-plus";
+import { ElDialog, ElMessageBox } from "element-plus";
 import { useVueFlow } from "@vue-flow/core";
 import { IconCube3dSphere } from "@tabler/icons-vue";
-import { nodeSkeleton, useNode, uploadNodeFile, type NodeHandle, type WorkspaceFiles, type NodeAiModel, z } from "@toonflow/nodes-scaffold/runtime";
+import { nodeEditMessage, nodeSkeleton, useNode, useNodeEditLock, uploadNodeFile, type NodeHandle, type WorkspaceFiles, type NodeAiModel, z } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence, useNodeProject, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import sceneStudio from "./sceneStudio.vue";
 import { builtinAssets, downloadAsset, validateModel } from "./assetLibrary";
@@ -53,6 +63,9 @@ const project = useNodeProject();
 const flow = useVueFlow();
 // 剧情资料：画布里是当前项目；单独打开的场景由宿主另外给出各个项目（storyWorkspaces），Agent 用 readStory 自己找剧本。
 const storyWorkspaces = inject<(() => StoryWorkspace[]) | undefined>("storyWorkspaces", undefined);
+// 共享项目：同一场景同一时间只让一个人编辑，别人只读打开并随对方保存自动更新。旧宿主、单独打开的场景没有这个能力。
+const nodeLock = useNodeEditLock();
+const editLock = project ? undefined : nodeLock.lock;
 const storyTools = createStoryTools({
   workspaces: () => [{ name: project ? "当前场景" : "当前项目", files: files.getWorkspaceFiles() }, ...(storyWorkspaces?.() ?? [])],
   liveCanvas: () => project ? undefined : getPersistence?.()?.canvasPath,
@@ -131,6 +144,9 @@ function findCanvasSpot(width: number, height: number, gap: number) {
 }
 const editing = ref(false);
 const closing = ref(false);
+/** 别人正在编辑：场景照常显示，改动不写盘、不能交给 Agent。 */
+const readOnly = ref(false);
+let releaseLock: (() => void) | undefined;
 const saving = ref(false);
 const statusMessage = ref("");
 const errorMessage = ref("");
@@ -160,7 +176,7 @@ const document = computed({
   set: (value: SceneDocument) => {
     currentDocument.value = value;
     sceneLoaded = true;
-    scheduleSceneWrite();
+    if (!readOnly.value) scheduleSceneWrite();
     statusMessage.value = "";
   },
 });
@@ -232,7 +248,7 @@ async function writeSceneText(text: string) {
 function flushSceneWrite() {
   clearTimeout(sceneWriteTimer);
   sceneWriteTimer = undefined;
-  if (!sceneLoaded || currentDocument.value === storedScene) return sceneWrites;
+  if (!sceneLoaded || readOnly.value || currentDocument.value === storedScene) return sceneWrites;
   return queueSceneWrite(async () => {
     const scene = currentDocument.value;
     if (scene === storedScene) return;
@@ -282,17 +298,125 @@ function loadScene(): Promise<SceneDocument> {
 // 粘贴来的节点带着整份场景快照：挂上画布就写进自己的目录，画布里不留大数据。
 if (data.value.trumanMapSnapshot) loadScene().then(() => flushSceneWrite()).catch(reportError);
 
-async function openEditor() {
+// 锁按节点（和输入框、生成、Agent 共用）；场景文件路径用来拉取、盯着别人保存的版本。
+const lockKey = () => {
+  if (!editLock) return;
+  try { return sceneFilePath(); } catch { return; }
+};
+const lockHolder = computed(() => editLock ? nodeLock.holder.value : null);
+const idleReleased = ref(false);
+const claiming = ref(false);
+function claimLock(takeover = false) {
+  releaseLock?.();
+  idleReleased.value = false;
+  releaseLock = editLock ? nodeLock.claim({ label: "白模场景", takeover, onExpire: () => {
+    releaseLock = undefined;
+    if (!editing.value || readOnly.value) return;
+    readOnly.value = true;
+    idleReleased.value = true;
+  } }) : undefined;
+}
+function dropLock() {
+  releaseLock?.();
+  releaseLock = undefined;
+}
+/** 重新读场景文件（别人保存的最新版）；编辑器开着时视角保留自己的。 */
+async function reloadScene() {
+  const path = data.value.trumanMapPath;
+  if (!sceneLoaded || path === undefined || path !== sceneFilePath()) return false;
+  const scene = parseSceneDocument(JSON.parse(await retryBusy(() => getSceneFiles().readText(path))));
+  if (disposed) return false;
+  currentDocument.value = editing.value ? { ...scene, view: currentDocument.value.view } : scene;
+  storedScene = currentDocument.value;
+  return true;
+}
+/** 共享项目里先拉一次服务器版本再读，确保拿到别人最后保存的内容；自己有没写盘的改动时不动。 */
+async function refreshShared() {
+  const key = lockKey();
+  if (!key || (!readOnly.value && currentDocument.value !== storedScene)) return;
+  await editLock!.sync([key]);
+  await reloadScene();
+}
+
+// interactive：用户点开时别人在编辑就问要不要只读打开；Agent 调用时直接报错，不抢别人的编辑。
+async function openEditor(interactive = false) {
   if (editing.value) return;
   errorMessage.value = "";
   try {
     workspace = files.getWorkspaceFiles();
     persistence = getPersistence?.();
     if (!persistence) throw new Error("当前宿主未提供画布保存能力，请更新 Toonflow 后重试");
+    const holder = lockHolder.value;
+    if (holder) {
+      if (!interactive) throw new Error(`${holder.name} 正在编辑这个白模场景，等他关闭编辑器后再操作`);
+      try {
+        await ElMessageBox.confirm(`${holder.name} 正在编辑这个白模场景。可以只读打开，看他保存的最新内容（他保存后几秒内自动更新）；等他关闭编辑器后就能开始编辑。`, "白模场景正在编辑", { confirmButtonText: "只读查看", cancelButtonText: "取消", type: "info" });
+      } catch { return; }
+      readOnly.value = true;
+    } else {
+      readOnly.value = false;
+      claimLock();
+    }
     await loadScene();
+    await refreshShared();
     if (!disposed) editing.value = true;
-  } catch (error) { reportError(error); }
+  } catch (error) {
+    dropLock();
+    readOnly.value = false;
+    reportError(error);
+  }
 }
+
+/** 只读查看时对方关了编辑器（或自己闲置被放开）：拿最新版本，自己接着编辑。 */
+async function startEditing() {
+  if (!readOnly.value || lockHolder.value || claiming.value) return;
+  claiming.value = true;
+  try {
+    claimLock();
+    await editLock?.sync([sceneFilePath()]);
+    await reloadScene();
+    readOnly.value = false;
+    statusMessage.value = "已载入最新场景，可以编辑";
+  } catch (error) {
+    dropLock();
+    reportError(error);
+  } finally { claiming.value = false; }
+}
+/** 接手别人的编辑：对方转为只读，等他最后的保存推上来再载入。 */
+async function takeOver() {
+  const holder = lockHolder.value;
+  if (!readOnly.value || !holder || holder.kind !== "edit" || claiming.value) return;
+  try {
+    await ElMessageBox.confirm(`${nodeEditMessage(holder, "")}。接手后对方那边变为只读，对方最后一两秒的改动可能来不及保存。`, "接手编辑", { confirmButtonText: "接手编辑", cancelButtonText: "取消", type: "info" });
+  } catch { return; }
+  claiming.value = true;
+  try {
+    claimLock(true);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    await editLock?.sync([sceneFilePath()]);
+    await reloadScene();
+    readOnly.value = false;
+    statusMessage.value = "已接手，载入了最新场景";
+  } catch (error) {
+    dropLock();
+    reportError(error);
+  } finally { claiming.value = false; }
+}
+// 别人接手，或两人几乎同时开始编辑而对方更早：转为只读，内容以对方保存的为准。
+watch(lockHolder, holder => {
+  if (!holder || !editing.value || readOnly.value) return;
+  clearTimeout(sceneWriteTimer);
+  sceneWriteTimer = undefined;
+  dropLock();
+  readOnly.value = true;
+  statusMessage.value = nodeEditMessage(holder, "，已切换为只读");
+});
+// 别人保存的场景到了本机：只读查看或没打开编辑器时换成新版本（没打开时下次打开、复制节点都用新的）。
+const watchedKey = lockKey();
+const stopFilesArrived = watchedKey ? editLock!.watchFile(watchedKey, () => {
+  if ((editing.value && !readOnly.value) || saving.value || agentRunning || publicBusy) return;
+  reloadScene().then(changed => { if (changed && editing.value && lockHolder.value) statusMessage.value = `已更新为 ${lockHolder.value.name} 保存的最新内容`; }).catch(reportError);
+}) : undefined;
 
 async function loadModel(asset: SceneAsset) {
   if (asset.path) {
@@ -527,7 +651,11 @@ async function saveWorldRevision(scene: SceneDocument, context: WorldContext, si
   signal.throwIfAborted();
   return path;
 }
+function assertWritable() {
+  if (readOnly.value) throw new Error(`${lockHolder.value?.name ?? "别人"} 正在编辑这个白模场景，只读查看时不能修改，等他关闭编辑器后再试`);
+}
 async function generateAi(input: AiCreationInput) {
+  assertWritable();
   if (agentRunning || publicBusy) throw new Error("当前世界已有Agent任务，请等待或停止后重试");
   const selectedModel = aiModels.value.find(model => JSON.stringify([model.providerId, model.modelId]) === input.modelKey);
   if (!selectedModel) throw new Error("请先选择已配置的 Toonflow 文本模型");
@@ -633,6 +761,7 @@ async function getPublicDraft(signal: AbortSignal, anchor?: SceneAnchor) {
   return publicDraft;
 }
 async function runPublic<T>(operation: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) {
+  if (lockHolder.value) throw new Error(`${lockHolder.value.name} 正在编辑这个白模场景，等他关闭编辑器后再操作`);
   if (saving.value || agentRunning || publicBusy) throw new Error("场景正在保存或执行另一项Agent操作");
   publicBusy = true;
   const operationSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -906,6 +1035,7 @@ async function saveAi() {
   return saveScene();
 }
 function saveScene(): Promise<boolean> {
+  if (readOnly.value) return Promise.resolve(true);
   if (saving.value) return sceneSave ?? Promise.resolve(false);
   saveAfterClose = false;
   saving.value = true;
@@ -930,8 +1060,15 @@ function closeEditor() {
   catch (error) { reportError(error); }
   closing.value = true;
   editing.value = false;
+  if (readOnly.value) {
+    // 只读时的改动不保存：换回最后读到的版本。
+    if (storedScene) currentDocument.value = storedScene;
+    readOnly.value = false;
+    return;
+  }
   saveAfterClose = true;
-  if (!saving.value) void saveScene();
+  // 场景写进文件后再撤销编辑宣告（宿主还会等文件推上服务器），别人接手时拿到的是最后一版。
+  void (saving.value ? sceneSave : saveScene())?.finally(() => { if (!editing.value) dropLock(); });
 }
 
 // ACT: 独立项目没有画布可回：关闭后等场景保存落盘才退出；保存失败就重新打开编辑器显示原因（关闭时编辑器已停掉自身操作，不能留用），
@@ -979,7 +1116,9 @@ onBeforeUnmount(() => {
   disposed = true;
   clearPublicDraft();
   controller.abort();
-  if (sceneWriteTimer) flushSceneWrite().catch(error => console.error("TrumanMap 场景写盘失败：", error));
+  stopFilesArrived?.();
+  const writing = sceneWriteTimer ? flushSceneWrite().catch(error => console.error("TrumanMap 场景写盘失败：", error)) : Promise.resolve();
+  void writing.finally(dropLock);
 });
 </script>
 
@@ -996,6 +1135,10 @@ onBeforeUnmount(() => {
 </style>
 
 <style lang="scss">
+.trumanMapReadOnly { position: absolute; top: 10px; left: 50%; z-index: 20; display: flex; align-items: center; gap: 8px; max-width: min(640px, 80vw); padding: 6px 14px; border: 1px solid var(--el-color-warning-light-5); border-radius: 999px; background: var(--el-color-warning-light-9); color: var(--el-text-color-primary); font-size: 12px; box-shadow: var(--el-box-shadow-light); transform: translateX(-50%); pointer-events: auto;
+  i { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
+  button { padding: 2px 10px; border: 0; border-radius: 999px; background: var(--el-color-primary); color: #fff; font: inherit; cursor: pointer; }
+}
 .trumanMapDialog.el-dialog { display: flex; flex-direction: column; padding: 0; margin: 0; background: var(--el-bg-color);
   > .el-dialog__header { display: none; }
   > .el-dialog__body { flex: 1; height: 100%; min-height: 0; overflow: hidden; padding: 0; }

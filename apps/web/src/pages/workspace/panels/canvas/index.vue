@@ -135,7 +135,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, onScopeDispose
 import axios from "axios";
 import { debounce, throttle } from "lodash-es";
 import { ElMessage } from "element-plus";
-import { currentShare } from "@/lib/share/session";
+import { claimNode, currentShare, nodeEditor } from "@/lib/share/session";
 import { actualPlatform, isMobile } from "@/lib/platform";
 import { storeToRefs } from "pinia";
 import { IconUnlink } from "@tabler/icons-vue";
@@ -473,6 +473,23 @@ provide("nodePersistence", () => {
       if (project.value?.directory !== directory || canvasId.value !== canvasPath) throw new Error("画布已切换，无法确认节点任务保存结果");
     },
   };
+});
+// 共享项目的节点编辑锁：谁在编辑、生成哪个节点由在线状态告知，别人只读；不是共享项目时谁都不占用。见 docs/sharedProjects.md。
+const sharedFileWatchers = new Map<string, Set<() => void>>();
+provide("nodeEditLock", {
+  holder: nodeEditor,
+  claim: claimNode,
+  sync: async (paths: string[]) => { await currentShare.value?.sync(paths); },
+  /** 别人改过的这个文件下载到本机后回调；盯着的文件到达时不重挂节点。 */
+  watchFile(path: string, listener: () => void) {
+    const listeners = sharedFileWatchers.get(path) ?? new Set();
+    listeners.add(listener);
+    sharedFileWatchers.set(path, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size && sharedFileWatchers.get(path) === listeners) sharedFileWatchers.delete(path);
+    };
+  },
 });
 defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   openNodeSearch: () => nodeSearchRef.value?.open(),
@@ -837,7 +854,9 @@ function applySharedCanvas(doc: Record<string, unknown>) {
 
 /** 引用的文件下载完成后重新挂载相关节点，让节点重新读取图片、视频。 */
 async function refreshSharedFiles(paths: string[]) {
-  const needles = paths.map(path => JSON.stringify(path).slice(1, -1));
+  // 自己盯着文件的节点（白模场景）由它自己重新读取；重挂会关掉它正开着的编辑器。
+  for (const path of paths) sharedFileWatchers.get(path)?.forEach(listener => listener());
+  const needles = paths.filter(path => !sharedFileWatchers.has(path)).map(path => JSON.stringify(path).slice(1, -1));
   const affected = new Set(flow.getNodes.value.filter(node => needles.some(needle => JSON.stringify(node.data ?? {}).includes(needle))).map(node => node.id));
   if (!affected.size) return;
   const snapshot = toObject().nodes.filter(node => affected.has(node.id));

@@ -8087,6 +8087,9 @@
   "画布已发生变化，请重新撤销或重做": [
     "apps/web/src/pages/workspace/panels/canvas/useCanvasHistory.ts"
   ],
+  "{0} {1}节点 {2}，等对方完成后再修改；可以先改别的节点": [
+    "apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
+  ],
   "画布已再次切换，请重新发送消息": [
     "apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
   ],
@@ -14474,6 +14477,9 @@
     "apps/server/src/utils/share/client.ts"
   ],
   "同步文件": [
+    "apps/server/src/utils/share/client.ts"
+  ],
+  "共享文件推送失败": [
     "apps/server/src/utils/share/client.ts"
   ],
   "这台 Toonflow 没有开启共享服务器": [
