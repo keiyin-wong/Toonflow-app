@@ -1,0 +1,6 @@
+node_modules/
+*.exe
+*.log
+agy-sessions.json
+codex-last-request.json
+server.mjs.bak-*
