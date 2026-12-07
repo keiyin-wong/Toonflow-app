@@ -338,7 +338,7 @@ export class ShareSession {
     // 视角不同步：保留本地文件里的视角。
     const text = docText(doc, viewport);
     if (text === null) return;
-    if (text !== current) await this.files.write(path, text);
+    if (text !== current) await writeDocFile(this.files, path, text);
   }
 
   /** 连接后把本地有、服务器没有的文档（离线前新建的画布、剪辑工程）加入共享。 */
@@ -564,6 +564,16 @@ export function docText(doc: Record<string, unknown>, viewport?: unknown) {
     return `${JSON.stringify({ toonflowVideo: true, ...rest }, null, 2)}\n`;
   }
   return null;
+}
+
+/** 写结构文档；文档在本地还没有的子文件夹里（如「画布/分集/第001集.json」）时逐级建文件夹后重写。 */
+export async function writeDocFile(files: ReturnType<typeof useWorkspaceFiles>, path: string, text: string) {
+  const parts = path.split("/");
+  try { await files.write(path, text); return; } catch (error) {
+    if (parts.length < 2) throw error;
+  }
+  for (let index = 1; index < parts.length; index++) await files.mkdir(parts.slice(0, index).join("/")).catch(() => {});
+  await files.write(path, text);
 }
 
 /** 项目里的画布和剪辑工程（跳过素材、导出与隐藏目录）。 */

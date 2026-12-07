@@ -43,7 +43,7 @@ import { IconTrash } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { errorText, markerName, shareHost, shareSettings, startSync, syncStatus, type ShareProject } from "@/lib/share/api";
 import { decode } from "@/lib/share/entries";
-import { docText } from "@/lib/share/session";
+import { docText, writeDocFile } from "@/lib/share/session";
 
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ open: [directory: string] }>();
@@ -126,7 +126,7 @@ async function pull() {
     void shareHost("leave", { method: "POST", body: JSON.stringify({ token: joined.token }) }).catch(() => {});
     for (const [path, entries] of Object.entries(joined.docs)) {
       const text = docText(decode(new Map(Object.entries(entries))));
-      if (text !== null) await files.write(path, text);
+      if (text !== null) await writeDocFile(files, path, text);
     }
     await files.writeJson(markerName, { id: project.id, name: joined.name, server: settings.server });
 
