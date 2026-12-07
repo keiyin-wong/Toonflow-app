@@ -16,6 +16,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { settings, settingsStorage } from "@/stores/settings";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { waitForControlValue } from "@/lib/mcpControl";
+import type { ShareDocsChange } from "@/lib/share/session";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 import type { DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
 import fileTree, { type FileAction, type FileTreeItem, type TreeSelection } from "./components/fileTree.vue";
@@ -592,6 +593,11 @@ async function performFileAction(currentDirectory: string, action: "copy" | "ren
   refreshFileTree();
 }
 window.addEventListener("toonflow:ext-updated", refreshExtensions);
+/** 共享项目里别人新建、移动、删除了画布或剪辑工程：刷新文件树。 */
+function onShareDocsChanged(event: Event) {
+  if ((event as CustomEvent<ShareDocsChange>).detail.directory === directory) refreshFileTree();
+}
+window.addEventListener("toonflow:share-docs-changed", onShareDocsChanged);
 function beforeUnload(event: BeforeUnloadEvent) {
   saveLayout();
   if (![...sessions.values()].some(session => session.context.dirty)) return;
@@ -652,6 +658,7 @@ onActivated(() => { active.value = true; for (const session of uniqueSessions())
 onDeactivated(() => { active.value = false; refreshQueue.clear(); visibleSessions.clear(); for (const session of uniqueSessions()) session.context.active = false; });
 onBeforeUnmount(() => {
   window.removeEventListener("toonflow:ext-updated", refreshExtensions);
+  window.removeEventListener("toonflow:share-docs-changed", onShareDocsChanged);
   window.removeEventListener("beforeunload", beforeUnload);
   window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("keydown", onDocumentKeydown, true);

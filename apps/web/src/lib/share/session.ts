@@ -33,7 +33,9 @@ export type DocAdapter = {
   /** 面板当前内容；连接后服务器还没有这个文档时（新建的画布、工程）用它加入共享。 */
   snapshot?(): Record<string, unknown>;
 };
-type JoinResult = { clientId: string; token: string; name: string; docs: Record<string, Record<string, string>>; peers: Peer[] };
+/** toonflow:share-docs-changed 事件的内容，路径相对工作区。 */
+export type ShareDocsChange = { directory: string; kind?: DocKind; added?: string; removed?: string; renamed?: { from: string; to: string } };
+type JoinResult ={ clientId: string; token: string; name: string; docs: Record<string, Record<string, string>>; peers: Peer[] };
 type DocState = { confirmed: Entries; pending: Map<string, { v: string | null; seq: number }>; kind?: DocKind };
 type ShareEvent =
   | { type: "ops"; doc: string; ops: Op[]; from: string; seq: number }
@@ -338,7 +340,14 @@ export class ShareSession {
     // 视角不同步：保留本地文件里的视角。
     const text = docText(doc, viewport);
     if (text === null) return;
-    if (text !== current) await writeDocFile(this.files, path, text);
+    if (text === current) return;
+    await writeDocFile(this.files, path, text);
+    if (!current) this.announce({ added: path, kind: this.docs.get(path)?.kind });
+  }
+
+  /** 别人新建、移动、删除了文档：通知画布列表和文件树就地更新，不用刷新页面。 */
+  private announce(change: Omit<ShareDocsChange, "directory">) {
+    window.dispatchEvent(new CustomEvent<ShareDocsChange>("toonflow:share-docs-changed", { detail: { directory: this.directory, ...change } }));
   }
 
   /** 连接后把本地有、服务器没有的文档（离线前新建的画布、剪辑工程）加入共享。 */
@@ -417,16 +426,18 @@ export class ShareSession {
     } else if (event.type === "docRemoved") {
       if (event.from === this.clientId) return;
       const key = this.docKey(event.doc);
+      const kind = this.docs.get(key)?.kind;
       this.docs.delete(key);
       const adapter = this.adapters.get(key);
       adapter?.removed?.();
-      void this.files.remove(key).catch(() => {}).then(() => window.dispatchEvent(new CustomEvent("toonflow:share-docs-changed", { detail: { directory: this.directory } })));
+      void this.files.remove(key).catch(() => {}).then(() => this.announce({ removed: key, kind }));
     } else if (event.type === "docRenamed") {
       if (event.by === this.clientId) return;
       const state = this.docs.get(this.docKey(event.from));
       if (state) { this.docs.delete(this.docKey(event.from)); this.docs.set(event.to, state); }
+      const from = this.docKey(event.from);
       void this.files.rename(event.from, event.to).catch(() => this.scheduleWrite(event.to))
-        .then(() => window.dispatchEvent(new CustomEvent("toonflow:share-docs-changed", { detail: { directory: this.directory } })));
+        .then(() => this.announce({ renamed: { from, to: event.to }, kind: state?.kind }));
     } else if (event.type === "fileChanged") {
       if (event.from !== this.clientId) void this.pull([event.path]);
     } else if (event.type === "presence") {

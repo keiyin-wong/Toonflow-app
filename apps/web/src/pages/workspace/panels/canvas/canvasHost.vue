@@ -33,6 +33,7 @@ import { providePluginUpload } from "@/components/settings/panels/pluginMarket/m
 import { createCanvasMention, mentionNodeOutputs, queryMentionNodes, type MentionCanvasSource } from "@toonflow/server/agent/mentionSources";
 import type { NodeDocumentState } from "@toonflow/nodes-scaffold/nodeDocument";
 import { copyCanvasFiles, findRemainingCanvas, readCanvasFiles, type DocumentNode, type DocumentNodeOptions } from "./canvasFiles";
+import type { ShareDocsChange } from "@/lib/share/session";
 
 const props = withDefaults(defineProps<{ active?: boolean; settingsVisible?: boolean }>(), { active: true, settingsVisible: false });
 const selectedTool = defineModel<"move" | "hand">("selectedTool", { default: "move" });
@@ -66,6 +67,42 @@ watch(canvases, (current, previous) => {
   if (!entries.value.some(entry => entry.key === activeKey.value)) activeKey.value = entries.value[0]?.key ?? "";
 }, { flush: "sync" });
 onScopeDispose(() => lifetime.abort(new Error("工作区已关闭")));
+
+/** 共享项目里别人新建、移动、删除了画布：就地更新画布列表和已打开的画布。 */
+function onShareDocsChanged(event: Event) {
+  const { directory, kind, added, removed, renamed } = (event as CustomEvent<ShareDocsChange>).detail;
+  if (!directory || directory !== workspaceStore.project?.directory) return;
+  const addCanvas = (path: string) => {
+    if (kind === "canvas" && !canvases.value.some(canvas => canvas.id === path)) canvases.value = [...canvases.value, { id: path, name: canvasName(path) }];
+  };
+  if (added) addCanvas(added);
+  if (removed) {
+    // 列表移除后，watch 会关掉显示这个画布的实例；一个都不剩时换到剩下的画布。
+    canvases.value = canvases.value.filter(canvas => !containsPath(removed, canvas.id));
+    if (!entries.value.length) {
+      const entry = { key: crypto.randomUUID(), fileName: canvases.value[0]?.id };
+      entries.value = [entry];
+      activeKey.value = entry.key;
+    }
+  }
+  if (renamed) {
+    const { from, to } = renamed;
+    const affected = canvases.value.filter(canvas => containsPath(from, canvas.id));
+    for (const canvas of affected) {
+      const previous = canvas.id;
+      const id = `${to}${previous.slice(from.length)}`;
+      Object.assign(canvas, { id, name: canvasName(id) });
+      for (const panel of instances.values()) panel.syncCanvasPath(previous, id);
+    }
+    for (const entry of entries.value) {
+      if (entry.fileName && containsPath(from, entry.fileName)) entry.fileName = `${to}${entry.fileName.slice(from.length)}`;
+    }
+    if (affected.length) canvases.value = [...canvases.value];
+    else addCanvas(to);
+  }
+}
+window.addEventListener("toonflow:share-docs-changed", onShareDocsChanged);
+onScopeDispose(() => window.removeEventListener("toonflow:share-docs-changed", onShareDocsChanged));
 
 function setInstance(key: string, value: Element | ComponentPublicInstance | null) {
   if (value) instances.set(key, value as CanvasInstance);

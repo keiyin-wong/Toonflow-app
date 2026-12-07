@@ -873,7 +873,8 @@ watch([currentShare, canvasId, canvasReady], ([share, path, ready], _previous, o
   const unbind = share.bind(path, "canvas", {
     apply: applySharedCanvas,
     filesArrived: paths => void refreshSharedFiles(paths),
-    removed: () => ElMessage.warning(t`画布“${path}”已被其他成员删除`),
+    // 先取消待保存内容，免得自动保存把别人删掉的画布写回来；画布列表随后由 canvasHost 移除。
+    removed: () => { cancelCanvasSave(); ElMessage.warning(t`画布“${path}”已被其他成员删除`); },
     snapshot: () => { const snapshot = toObject(); return { toonflowCanvas: true, nodes: snapshot.nodes, edges: snapshot.edges }; },
   });
   onCleanup(unbind);
