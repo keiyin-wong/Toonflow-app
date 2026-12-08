@@ -160,7 +160,7 @@ export function normalizeDoc(raw: unknown): VideoDoc {
       const cleanShapeValue = cleanShape(shape);
       return { ...rest, ...(cleanShapeValue && { shape: cleanShapeValue }), motionIn: motion(text.motionIn), motionOut: motion(text.motionOut), start: Math.max(0, num(text.start, 0)), duration: Math.max(minSeconds, num(text.duration, textSeconds)), style: { ...subtitleStyle, ...(text.style ?? {}) } };
     });
-  const markers: VideoMarker[] = list(data.markers).filter((marker: any) => typeof marker.id === "string").map((marker: any) => ({ id: marker.id, time: Math.max(0, num(marker.time, 0)), label: String(marker.label ?? "") }));
+  const markers: VideoMarker[] = list(data.markers).filter((marker: any) => typeof marker.id === "string").map((marker: any) => ({ id: marker.id, time: Math.max(0, num(marker.time, 0)), label: String(marker.label ?? ""), ...(typeof marker.note === "string" && marker.note && { note: marker.note }), ...(typeof marker.author === "string" && marker.author && { author: marker.author }) }));
   return { version: 2, width, height, fps, background: typeof data.background === "string" ? data.background : "#000000", tracks, clips, texts, markers };
 }
 

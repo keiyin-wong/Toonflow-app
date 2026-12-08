@@ -16,7 +16,7 @@ const view = inject<ShallowRef<{ left: number; width: number }>>("timelineView")
 const data = shallowRef<{ rate: number; peaks: Uint8Array } | null>(null);
 const nearView = computed(() => props.left + props.width >= view.value.left - view.value.width && props.left <= view.value.left + 2 * view.value.width);
 const wanted = shallowRef<string | null>(null);
-watch([() => props.clip.src, nearView], ([src, near]) => { if (near) wanted.value = src; else if (wanted.value !== src) wanted.value = null; }, { immediate: true });
+watch([() => media.real(props.clip.src), nearView], ([src, near]) => { if (near) wanted.value = src; else if (wanted.value !== src) wanted.value = null; }, { immediate: true });
 
 watch(wanted, src => {
   data.value = null;

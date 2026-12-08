@@ -23,7 +23,7 @@ const thumb = shallowRef<string | null>(null);
 const nearView = computed(() => props.left + props.width >= view.value.left - view.value.width && props.left <= view.value.left + 2 * view.value.width);
 /** 已请求的文件，接近可见范围后保持，离开时不清除。 */
 const wanted = shallowRef<string | null>(null);
-watch([() => props.clip.src, nearView], ([src, near]) => { if (near) wanted.value = src; else if (wanted.value !== src) wanted.value = null; }, { immediate: true });
+watch([() => media.real(props.clip.src), nearView], ([src, near]) => { if (near) wanted.value = src; else if (wanted.value !== src) wanted.value = null; }, { immediate: true });
 
 watch(() => [wanted.value, props.clip.kind] as const, ([src, kind]) => {
   strip.value = null;

@@ -53,7 +53,7 @@ const highlightOptions = {
 
 const videoOp = z.discriminatedUnion("op", [
   z.strictObject({
-    op: z.literal("addMedia"), paths: z.array(path).min(1).max(50).describe("工作区相对路径的视频、图片或音频，按顺序放入"),
+    op: z.literal("addMedia"), paths: z.array(path).min(1).max(50).describe("工作区相对路径的视频、图片或音频，按顺序放入；也可以是另一个剪辑工程 .json，作为嵌套片段（时长等于该工程总长，不能循环嵌套）"),
     track: itemId.optional().describe("目标轨道 ID，省略时视频/图片放 V1（磁性主轨），声音放第一条音频轨"),
     at: seconds.optional().describe("时间线秒数。V1 插入到离它最近的片段边界；其他轨从这里依次排开。V1 省略时追加到末尾"),
   }),
@@ -271,7 +271,7 @@ export type VideoOperationName = keyof typeof videoSchemas;
 export const isVideoOperation = (name: string): name is VideoOperationName => Object.hasOwn(videoSchemas, name);
 
 const descriptions: Record<VideoOperationName, [string, string]> = {
-  getVideoEditor: ["读取剪辑", "打开工作区的「剪辑」面板并读取当前剪辑工程：工程列表、画幅、轨道、片段（id、轨道、源文件、入出点、时间线起止、速度、转场）、文字/字幕、标记、总时长和 revision。剪辑前先调用。"],
+  getVideoEditor: ["读取剪辑", "打开工作区的「剪辑」面板并读取当前剪辑工程：工程列表、画幅、轨道、片段（id、轨道、源文件、入出点、时间线起止、速度、转场）、文字/字幕、标记、总时长、revision，以及共享项目里正在剪这个工程的人 lockedBy（name，by 为 person 或 agent；没人占用时为 null）。剪辑前先调用。"],
   openVideoProject: ["打开剪辑工程", "打开已有剪辑工程（path）或新建一个（create）并切换过去，返回与 getVideoEditor 相同的内容。没有工程时先新建。"],
   editVideo: ["编辑剪辑", "按顺序执行一批剪辑操作，整批算一次撤销；任一项失败则整批不生效。必须带最新 revision。时间单位均为秒。返回修改后的工程内容和新 revision。"],
   analyzeVideoAudio: ["分析声音", "分析片段声音，不修改工程：静音段、节拍（BPM、每拍与每小节首拍）、积分响度 LUFS。时间为源文件秒，片段在时间线上的位置见 getVideoEditor。"],
@@ -304,7 +304,9 @@ const guidelines = [
   "横屏素材做竖屏（或反过来）：format 改画幅后对视频片段 reframe，取景自动跟随人物左右移动。多机位：multicamSync 按声音对齐其他机位，再用 showAngle 指定某段时间切到哪个机位。画面发灰发暗用 autoColor，先 inspectVideoColor 看统计。",
   "短剧发布前：editVideo safeZone 把字幕、贴纸、画中画挪进平台安全区（避开抖音/Reels/Shorts 右侧按钮和底部文案），并让字幕避开同时出现的图形。剪预告或开头钩子：findVideoHighlights 找高光，或 highlightReel 直接只留高光。",
   "音画联动：分离音频、人声分离、多机位外录会自动联动（片段带 link）；联动的片段一起移动、修剪、切开、删除。要单独挪声音先 unlink，手动编组用 link。",
+  "拆开并行剪的几段要合回一条：addMedia 传入其他剪辑工程的 .json 路径（manageVideoProjects 列出），成为嵌套片段（clips 里 nested: true），预览和导出时渲染那个工程的画面和声音，它改了这里跟着变；可以像视频片段一样裁剪、移动、调音量。",
   "素材：listVideoMedia 找工作区已有的视频/图片/音频；用户给出本机路径或网址时先 importVideoMedia，再 addMedia。改完关键处用 viewVideoFrames 看实际画面确认。",
+  "共享项目：getVideoEditor/openVideoProject 返回的 lockedBy 不为 null 时，这个工程正被别人（by:person）或别人的 Agent（by:agent）剪辑，editVideo、undoVideo、恢复快照都会被拒绝。这时先告诉用户谁在剪，问用户是等对方完成、请对方放开，还是改剪别的工程；不要先去生成配音、视频等素材，也不要反复重试。lockedBy 为 null 才开始。",
   "每次 editVideo 用上一次返回的 revision；被拒绝时重新 getVideoEditor，基于最新内容重做，不要覆盖用户的手动修改。不要直接改剪辑工程 JSON 文件。大改之前 videoVersions save 一个快照。",
 ];
 

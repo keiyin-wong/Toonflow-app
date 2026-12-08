@@ -9,9 +9,10 @@
           <div v-for="tick in ticks" :key="tick.time" class="rulerTick" :class="{ major: tick.major }" :style="{ left: `${tick.time * pps}px` }">
             <span v-if="tick.major">{{ tick.label }}</span>
           </div>
-          <div v-for="marker in doc.markers" :key="marker.id" class="timelineMarker" :style="{ left: `${marker.time * pps}px` }" :title="marker.label || translate('标记')"
+          <div v-for="marker in doc.markers" :key="marker.id" class="timelineMarker" :style="{ left: `${marker.time * pps}px` }" :class="{ noted: marker.note }"
+            :title="[marker.label || translate('标记'), marker.note && `${marker.author ? `${marker.author}：` : ''}${marker.note}`].filter(Boolean).join('\n')"
             @pointerdown.stop="emit('seek', marker.time)" @contextmenu.stop.prevent="emit('menu', $event, { marker: marker.id }, marker.time)">
-            <span v-if="marker.label">{{ marker.label }}</span>
+            <span v-if="marker.label || marker.note">{{ marker.label || marker.note }}</span>
           </div>
         </div>
       </div>
@@ -44,14 +45,15 @@
             </div>
           </template>
           <template v-else>
-            <div v-for="clip in doc.clips.filter(item => item.track === track.id)" :key="clip.id" :data-item-id="clip.id" class="timelineClip" :class="[track.kind, clip.kind, { selected: isSelected(clip.id), muted: clip.muted, hiddenItem: clip.hidden }]"
+            <div v-for="clip in doc.clips.filter(item => item.track === track.id)" :key="clip.id" :data-item-id="clip.id" class="timelineClip" :class="[track.kind, clip.kind, { selected: isSelected(clip.id), muted: clip.muted, hiddenItem: clip.hidden, nested: isNested(clip) }]"
               :style="{ left: `${places.get(clip.id)!.start * pps}px`, width: `${clipWidth(clip.id)}px` }" :title="clipTitle(clip)"
-              @pointerdown="startMove($event, clip.id, !!track.locked)" @contextmenu.stop.prevent="openMenu($event, clip.id, track)">
+              @pointerdown="startMove($event, clip.id, !!track.locked)" @contextmenu.stop.prevent="openMenu($event, clip.id, track)" @dblclick="isNested(clip) && emit('openNested', clip.src)">
               <clipFilmstrip v-if="track.kind === 'video' && clip.kind !== 'effect' && clipWidth(clip.id) > 12" :clip="clip" :left="places.get(clip.id)!.start * pps" :width="clipWidth(clip.id)" :height="rowHeight(track) - 6" :pps="pps" />
               <clipWaveform v-if="track.kind === 'audio' && clipWidth(clip.id) > 8" :clip="clip" :left="places.get(clip.id)!.start * pps" :width="clipWidth(clip.id)" />
               <span v-if="places.get(clip.id)!.into" class="clipTransition" :style="{ width: `${places.get(clip.id)!.into!.d * pps}px` }" />
               <span class="clipName" :style="places.get(clip.id)!.into && { paddingLeft: `${places.get(clip.id)!.into!.d * pps + 6}px` }">{{ clipLabel(clip) }}</span>
               <span v-if="clip.kind !== 'effect' && hasFx(clip)" class="clipFx" title="已添加效果">fx</span>
+              <span v-if="isNested(clip) && media.nestedNotes.get(clip.src)" class="nestedNote">{{ media.nestedNotes.get(clip.src) }}</span>
               <span v-for="key in keyTimes(clip).filter(value => value <= places.get(clip.id)!.end - places.get(clip.id)!.start + 1e-3)" :key="key" class="clipKey" :style="{ left: `${key * pps}px` }"
                 :title="keyTitle(places.get(clip.id)!.start + key)" @pointerdown.stop="emit('seek', places.get(clip.id)!.start + key)" />
               <template v-if="!track.locked">
@@ -88,11 +90,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { t, translate } from "@toonflow/i18n/vue";
 import { IconEye, IconEyeOff, IconLock, IconLockOpen, IconVolume, IconVolumeOff } from "@tabler/icons-vue";
 import type { VideoClip, VideoDoc, VideoTrack } from "../types";
 import type { History } from "../useHistory";
+import type { Media } from "../media";
+import { isNested } from "../nested";
 import { assetDragType, onlineMusicDragType, sourceDragType } from "../sourceEdit";
 import { docLength, fits, insertIndex, keyTimes, patchTexts, patchTracks, placeAll, placeClip, rulerSteps, snap, snapPoints, timecode, trim } from "../timeline";
 import { directionLabels, transitionLabels } from "../labels";
@@ -119,7 +123,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   pps: [pps: number]; select: [ids: string[]]; seek: [time: number]; drop: [paths: string[], track: VideoTrack, time: number]; sourceDrop: [track: VideoTrack, time: number]; onlineDrop: [music: { url: string; name: string }, track: VideoTrack, time: number];
   menu: [event: MouseEvent, target: MenuTarget, time: number]; addTrack: [kind: VideoTrack["kind"]]; height: [trackId: string, height: number | null];
+  openNested: [path: string];
 }>();
+const media = inject<Media>("videoMedia")!;
 
 const minPps = 4;
 const maxPps = 400;
@@ -429,13 +435,13 @@ const dropX = computed(() => {
 });
 
 const hasFx = (clip: VideoClip) => !!(clip.lut || clip.mask || clip.crop || clip.kenBurns || clip.moveTo || clip.rotation || (clip.opacity ?? 1) < 1 || (clip.brightness ?? 1) !== 1 || (clip.contrast ?? 1) !== 1 || (clip.saturation ?? 1) !== 1 || clip.fadeIn || clip.fadeOut || (clip.scale ?? 1) !== 1 || clip.fit || clip.hue || clip.sepia || clip.grayscale || clip.blur);
-const clipLabel = (clip: VideoClip) => `${clip.link ? "🔗 " : ""}${clip.kind === "effect" ? "✨ " : ""}${clip.hidden ? "🚫 " : ""}${clip.muted ? "🔇 " : ""}${(clip.speed ?? 1) !== 1 ? `${clip.speed}× ` : ""}${clip.blend && clip.blend !== "normal" ? `[${clip.blend}] ` : ""}${clip.name}`;
+const clipLabel = (clip: VideoClip) => `${isNested(clip) ? "⧉ " : ""}${clip.link ? "🔗 " : ""}${clip.kind === "effect" ? "✨ " : ""}${clip.hidden ? "🚫 " : ""}${clip.muted ? "🔇 " : ""}${(clip.speed ?? 1) !== 1 ? `${clip.speed}× ` : ""}${clip.blend && clip.blend !== "normal" ? `[${clip.blend}] ` : ""}${clip.name}`;
 function clipTitle(clip: VideoClip) {
   const place = places.value.get(clip.id)!;
   const span = (place.end - place.start).toFixed(2);
   return clip.kind === "effect"
     ? t`${clip.name} · ${span} 秒 · 改变此轨之下的所有画面`
-    : `${clip.name}\n${timecode(clip.in, doc.value.fps)} – ${timecode(clip.out, doc.value.fps)} · ${span}s`;
+    : `${clip.name}${isNested(clip) ? `\n${translate("嵌套剪辑工程")} ${clip.src} · ${translate("双击打开")}` : ""}\n${timecode(clip.in, doc.value.fps)} – ${timecode(clip.out, doc.value.fps)} · ${span}s`;
 }
 function trackHint(track: VideoTrack) {
   if (track.kind === "text") return translate("按 T 在播放头处添加文字 · 右键可导入 .srt");
@@ -544,7 +550,9 @@ defineExpose({ fit: () => (scroller.value?.clientWidth ?? 800), minPps, maxPps }
       clip-path: polygon(50% 100%, 0 0, 100% 0);
       cursor: pointer;
 
-      span { position: absolute; left: 10px; top: -2px; color: var(--el-color-warning); font-size: 10px; white-space: nowrap; }
+      span { position: absolute; left: 10px; top: -2px; max-width: 160px; overflow: hidden; color: var(--el-color-warning); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+
+      &.noted { background: var(--el-color-primary); span { color: var(--el-color-primary); } }
     }
   }
 
@@ -605,11 +613,13 @@ defineExpose({ fit: () => (scroller.value?.clientWidth ?? 800), minPps, maxPps }
     &.selected { outline: 2px solid var(--el-color-warning); outline-offset: -1px; z-index: 5; }
     &.muted { opacity: 0.75; }
     &.hiddenItem { opacity: 0.45; }
+    &.nested { background: #0e7c6b; border: 1px dashed #ffffffb3; }
 
     .clipFilm { position: absolute; inset: 0; background-size: auto 100%; background-repeat: repeat-x; opacity: 0.85; }
     .filmTile { position: absolute; top: 0; bottom: 0; background-repeat: no-repeat; }
     .clipWave { position: absolute; inset: 0; width: 100%; height: 100%; fill: #ffffffa6; }
     .clipName { position: relative; display: block; padding: 2px 6px; overflow: hidden; font-size: 11px; text-overflow: ellipsis; text-shadow: 0 1px 2px #0009; white-space: nowrap; }
+    .nestedNote { position: relative; display: block; padding: 0 6px; overflow: hidden; color: #ffe8a3; font-size: 10px; text-overflow: ellipsis; text-shadow: 0 1px 2px #0009; white-space: nowrap; }
     .clipFx { position: absolute; right: 6px; top: 2px; padding: 0 3px; border-radius: 3px; background: #0006; font-size: 10px; }
     // 转场：与上一片段重叠的部分画斜纹，正中是写着转场名称的标记（太窄时只有图标）。
     .clipTransition { position: absolute; left: 0; top: 0; bottom: 0; z-index: 1; box-sizing: border-box; border-right: 1px dashed #ffffffb3; background: repeating-linear-gradient(135deg, #ffffff40 0 4px, #0000004d 4px 8px); pointer-events: none; }

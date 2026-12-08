@@ -19,7 +19,7 @@
           <input ref="fileInput" type="file" multiple hidden :accept="tab === 'audio' ? 'audio/*' : 'video/*,image/*,audio/*'" @change="importFiles" />
         </div>
         <musicLibrary v-if="tab === 'audio' && capcutMusicEnabled && audioView === 'online'" @add="(url, name) => emit('addOnlineAudio', url, name)" />
-        <mediaGrid v-else :key="tab" :directory="directory" :used="used" :kind="tab === 'audio' ? 'audio' : 'all'" :refresh="refresh" :reveal="tab === 'media' ? reveal : null" @open="path => emit('open', path)" @add="path => emit('add', path)" @menu="(event, path) => emit('menu', event, path)" />
+        <mediaGrid v-else :key="tab" :directory="directory" :used="used" :kind="tab === 'audio' ? 'audio' : 'all'" :refresh="refresh" :reveal="tab === 'media' ? reveal : null" :projects="projects" @open="path => emit('open', path)" @add="path => emit('add', path)" @menu="(event, path) => emit('menu', event, path)" />
       </template>
 
       <div v-else-if="tab === 'text'" class="assetsPane">
@@ -174,7 +174,7 @@ import projectFields from "./projectFields.vue";
 type Tab = "media" | "audio" | "youtube" | "text" | "phone" | "stickers" | "shapes" | "effects" | "transitions" | "captions" | "settings";
 
 /** OpenCut 的素材面板：左侧标签栏与当前标签内容。素材为工作区文件；其他标签在播放头处添加文字、贴纸、图形、特效，或对选中内容应用调色、混合与转场。 */
-const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; reveal?: { path: string; key: number } | null; pictureClips: number; magneticClips: number }>();
+const props = defineProps<{ history: History<VideoDoc>; directory: string; used: Set<string>; refresh: number; reveal?: { path: string; key: number } | null; pictureClips: number; magneticClips: number; projects?: Set<string> }>();
 const emit = defineEmits<{
   open: [path: string]; add: [path: string]; menu: [event: MouseEvent, path: string]; fromCanvas: []; importFiles: [files: File[]];
   addText: [text: string, style: VideoTextStyle]; addShape: [kind: VideoShape["kind"]]; addSticker: [emoji: string]; addEffect: [kind: VideoEffectKind];

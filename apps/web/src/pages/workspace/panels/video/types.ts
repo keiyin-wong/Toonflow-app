@@ -181,10 +181,13 @@ export type VideoTemplateKind = VideoTemplate["kind"];
  */
 export interface VideoKaraoke { color: string; marks: { at: number; end: number }[] }
 
+/** 时间点上的标记；共享项目里也当批注用：`note` 为文字意见，`author` 为添加者的共享显示名。 */
 export interface VideoMarker {
   id: string;
   time: number;
   label: string;
+  note?: string;
+  author?: string;
 }
 
 export interface VideoDoc {

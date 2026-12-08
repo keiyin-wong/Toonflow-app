@@ -1,5 +1,5 @@
 <template>
-  <section ref="panelElement" class="videoPanel" aria-label="剪辑工作区" :class="{ resizing }">
+  <section ref="panelElement" class="videoPanel" aria-label="剪辑工作区" :class="{ resizing, readOnly: !!lockHolder }">
     <div class="videoHead">
       <el-popover v-model:visible="projectListVisible" trigger="click" placement="bottom-start" :width="300" :showArrow="false">
         <template #reference>
@@ -85,6 +85,19 @@
       </template>
     </div>
 
+    <div v-if="projectPath && (lockHolder || takingOver || lockNote)" class="lockBanner" :class="{ locked: !!lockHolder }">
+      <template v-if="lockHolder">
+        <span class="lockDot" :style="{ background: lockHolder.color }" />
+        <span><b>{{ lockHolder.name }}</b> {{ lockHolder.claim.kind === "agent" ? "的 Agent 正在修改" : "正在剪辑" }}这个工程。你现在只能查看、播放、导出和加批注标记，对方的改动会实时显示。</span>
+        <el-button v-if="lockHolder.claim.kind !== 'agent'" size="small" type="primary" @click="takeOver">接手编辑</el-button>
+      </template>
+      <span v-else-if="takingOver">正在接手编辑，等对方最后的改动同步过来…</span>
+      <template v-else>
+        <span>{{ lockNote }}</span>
+        <button class="headIcon" title="关闭" @click="lockNote = ''"><icon-x :size="13" /></button>
+      </template>
+    </div>
+
     <div v-if="!projectPath" class="videoEmpty">
       <icon-movie :size="40" stroke="1.3" />
       <b>{{ projects?.length ? translate("选择一个剪辑工程") : translate("工作区还没有剪辑工程") }}</b>
@@ -95,7 +108,7 @@
     <template v-else>
       <div class="videoUpper">
         <section v-if="assetsOpen" class="videoCard assetsCard" :style="{ width: `${assetsWidth}px` }">
-          <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :reveal="revealAsset" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
+          <assetsPanel :key="projectPath" :history="history" :directory="directory" :used="usedPaths" :refresh="refresh" :reveal="revealAsset" :projects="otherProjects" :pictureClips="selectedPictures.length" :magneticClips="selectedJoins.length"
             @open="openSource" @add="addToTimeline" @menu="assetMenu" @fromCanvas="canvasPickerVisible = true" @importFiles="importFiles" @addOnlineAudio="addOnlineAudio" @addDownloadedAudio="addDownloadedAudio"
             @addText="(text, style) => addItem({ text, style })" @addShape="kind => addItem({ text: '', style: shapeStyle, shape: newShape(kind, doc.width / doc.height) })"
             @addSticker="emoji => addItem({ text: emoji, style: { ...shapeStyle, size: 12, font: 'Segoe UI Emoji' } })" @addTemplate="addTemplate" @addEffect="addEffect"
@@ -193,7 +206,7 @@
           <button class="barIcon" title="放大时间线" @click="pps = Math.min(maxPps, pps * 1.4)"><icon-zoom-in :size="16" /></button>
           <el-button size="small" text title="缩放到显示整个视频" @click="fitTimeline">适应</el-button>
         </div>
-        <videoTimeline ref="timelineRef" :history="history" :time="time" :pps="pps" :selection="selection" :snapping="snapping" :heights="heights" :range="range"
+        <videoTimeline ref="timelineRef" :history="history" @openNested="openNested" :time="time" :pps="pps" :selection="selection" :snapping="snapping" :heights="heights" :range="range"
           @pps="value => (pps = value)" @select="ids => (selection = ids)" @seek="pointerSeek" @drop="onDrop" @sourceDrop="dropSource" @onlineDrop="(music, track, at) => addOnlineAudio(music.url, music.name, track, at)" @menu="timelineMenu" @addTrack="kind => history.set(addTrack(history.content.value, kind).doc)" @height="setHeight" />
       </section>
     </template>
@@ -221,7 +234,8 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, provi
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { msg, t, translate } from "@toonflow/i18n/vue";
-import { currentShare } from "@/lib/share/session";
+import { currentShare, encodeDoc, videoLockKey, type EditClaim } from "@/lib/share/session";
+import { diff, patchDoc } from "@/lib/share/entries";
 import { capcutMusicEnabled } from "@toonflow/server/capcutMusic";
 import { IconPlayerPauseFilled, IconPlayerPlayFilled } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -231,6 +245,7 @@ import { useHistory } from "./useHistory";
 import { linkClips, syncLinks, unlinkClips } from "./links";
 import { safePlatforms, type SafePlatform } from "./safeZone";
 import { createMedia, videoFolders } from "./media";
+import { isNested, isNestedPath, nestedPaths } from "./nested";
 import { createVideoProject, listVideoProjects, makeSnapshot, readSnapshots, readVideoProject, saveVideoProject, serializeVideo, writeSnapshots, type VideoProjectEntry, type VideoSnapshot } from "./videoFile";
 import { guides, type GuideMode } from "./guides";
 import { captionPresets, lookPatch } from "./presets";
@@ -296,11 +311,18 @@ const projects = shallowRef<VideoProjectEntry[] | null>(null);
 const projectPath = ref("");
 const projectListVisible = ref(false);
 const loadingProject = ref(false);
-const history = useHistory<VideoDoc>(newDoc(), syncLinks);
+const history = useHistory<VideoDoc>(newDoc(), syncLinks, (before, after) => allowEdit(before, after));
 const doc = computed(() => history.content.value);
 const places = computed(() => placeAll(doc.value));
 const length = computed(() => docLength(doc.value, places.value));
 const projectName = computed(() => projectPath.value.split("/").pop()!.replace(/\.json$/i, ""));
+/** 可以嵌进当前工程的其他剪辑工程（素材面板与菜单列出；是否成环在添加时检查）。 */
+const otherProjects = computed(() => new Set((projects.value ?? []).map(item => item.path).filter(path => path !== projectPath.value)));
+watch(projectPath, path => media.setProject(path), { immediate: true });
+// 嵌套片段：增减时立即、之后每 5 秒检查一次被嵌套工程（本机或共享项目里别人改了它），内容变了就重新渲染缓存。
+watch(() => nestedPaths(doc.value).join("\n"), () => media.refreshNested(history.content.value));
+const nestedTimer = setInterval(() => { if (active.value && !playing.value) media.refreshNested(history.content.value); }, 5000);
+onBeforeUnmount(() => clearInterval(nestedTimer));
 
 // 播放头：`clock` 播放时每帧更新（只有预览、播放头和时间码读取），`time` 每 250 毫秒及停止时跟随，供属性面板与时间线使用。
 const time = ref(0);
@@ -481,7 +503,7 @@ async function backfillSizes(value: VideoDoc) {
     const info = await media.probe(src).catch(() => null);
     if (info?.width && info.height) sizes.set(src, { width: info.width, height: info.height });
   }));
-  if (currentSession(session) && sizes.size) history.live(patchClips(history.content.value, missing.map(clip => clip.id), clip => sizes.get(clip.src) ?? {}));
+  if (currentSession(session) && sizes.size && !lockHolder.value) history.live(patchClips(history.content.value, missing.map(clip => clip.id), clip => sizes.get(clip.src) ?? {}));
 }
 
 async function renameProject(path: string) {
@@ -619,20 +641,54 @@ function cancelSave() {
 
 let shareTimer: ReturnType<typeof setTimeout> | undefined;
 let applyingShared = false;
-watch(() => history.content.value, () => {
-  if (applyingShared || !currentShare.value || !projectPath.value) return;
+/** 共享会话认定的内容（自己最后发出的或最后收到的）；别人的改动按它算出差异，再并进本地内容和撤销历史。 */
+let sharedDoc: VideoDoc | null = null;
+/** 拖动、裁剪中收到的远端改动，松手后再应用。 */
+let heldRemote: Record<string, unknown> | null = null;
+
+function scheduleShare() {
   clearTimeout(shareTimer);
   shareTimer = setTimeout(() => {
-    if (projectPath.value) currentShare.value?.local(projectPath.value, "video", history.content.value as unknown as Record<string, unknown>);
+    const share = currentShare.value;
+    // 暂缓着远端改动时不发：本地内容还没有那些改动，发出去会把它们改回去。松手应用后再发。
+    if (!share || !projectPath.value || heldRemote) return;
+    if (share.local(projectPath.value, "video", history.content.value as unknown as Record<string, unknown>)) sharedDoc = history.content.value;
   }, 120);
+}
+watch(() => history.content.value, () => {
+  if (!applyingShared && currentShare.value && projectPath.value) scheduleShare();
+});
+
+/** 别人的改动只按条目差异并进当前内容与整段历史：本地还没发出的修改保留，撤销也不会退掉别人的改动。 */
+function applyRemote(value: Record<string, unknown>) {
+  const incoming = normalizeDoc(value);
+  const ops = sharedDoc ? diff(encodeDoc("video", sharedDoc as unknown as Record<string, unknown>), encodeDoc("video", incoming as unknown as Record<string, unknown>)) : null;
+  sharedDoc = incoming;
+  applyingShared = true;
+  try {
+    if (!ops) history.replace(incoming);
+    else if (ops.length) history.rebase(current => patchDoc(current, ops));
+  } finally { applyingShared = false; }
+}
+
+watch(history.settled, () => {
+  if (!heldRemote) return;
+  const value = heldRemote;
+  heldRemote = null;
+  applyRemote(value);
+  scheduleShare();
 });
 
 watch([currentShare, projectPath], ([share, path], _previous, onCleanup) => {
+  sharedDoc = null;
+  heldRemote = null;
+  dropLock();
+  lockNote.value = "";
   if (!share || !path) return;
   const unbind = share.bind(path, "video", {
     apply: value => {
-      applyingShared = true;
-      try { history.replace(normalizeDoc(value)); } finally { applyingShared = false; }
+      if (sharedDoc && history.editing()) heldRemote = value;
+      else applyRemote(value);
     },
     filesArrived: () => {
       refresh.value++;
@@ -640,10 +696,89 @@ watch([currentShare, projectPath], ([share, path], _previous, onCleanup) => {
       try { history.replace({ ...history.content.value }); } finally { applyingShared = false; }
     },
     removed: () => ElMessage.warning(t`剪辑工程“${path}”已被其他成员删除`),
-    snapshot: () => history.content.value as unknown as Record<string, unknown>,
+    snapshot: () => {
+      sharedDoc = history.content.value;
+      return history.content.value as unknown as Record<string, unknown>;
+    },
   });
   onCleanup(unbind);
 });
+
+// ---- 共享项目：工程级编辑锁。一条时间线同一时间只让一个人改，别人只读并实时看到改动；批注标记不受锁限制。 ----
+
+/** 正在剪这个工程、并且优先于自己的人；没有时为 null。 */
+const lockHolder = computed(() => {
+  const share = currentShare.value;
+  return share?.online && projectPath.value ? share.editorOf(videoLockKey(projectPath.value)) : null;
+});
+const takingOver = ref(false);
+const lockNote = ref("");
+let releaseLock: (() => void) | undefined;
+let agentEditing = false;
+let warnedAt = 0;
+
+const lockMessage = (holder: { name: string; claim: EditClaim }) =>
+  `${holder.name} ${holder.claim.kind === "agent" ? "的 Agent 正在修改剪辑工程" : "正在剪辑工程"} ${projectPath.value}，等对方完成后再修改`;
+/** 只改了批注标记（其余字段按值相同）。 */
+const markersOnly = (before: VideoDoc, after: VideoDoc) =>
+  (Object.keys({ ...before, ...after }) as (keyof VideoDoc)[]).every(key => key === "markers" || before[key] === after[key] || sameValue(before[key], after[key]));
+
+function dropLock() {
+  releaseLock?.();
+  releaseLock = undefined;
+}
+
+/** 第一次修改时宣告；5 分钟没有改动由会话自动放开。 */
+function claimLock(takeover = false) {
+  const share = currentShare.value;
+  if (!share || !projectPath.value) return;
+  lockNote.value = "";
+  releaseLock ??= share.claimEdit(videoLockKey(projectPath.value), { label: projectName.value, takeover, onExpire: () => {
+    releaseLock = undefined;
+    lockNote.value = "5 分钟没有改动，已放开这个工程的编辑；再改时会重新占用";
+  } });
+}
+
+/** 每次修改前经过这里：别人持锁时拒绝（Agent 调用直接报错），否则宣告自己在剪。 */
+function allowEdit(before: VideoDoc, after: VideoDoc) {
+  if (!currentShare.value?.online || !projectPath.value || markersOnly(before, after)) return true;
+  const holder = lockHolder.value;
+  if (holder || takingOver.value) {
+    const message = holder ? lockMessage(holder) : "正在接手编辑，稍等片刻";
+    if (agentEditing) throw new Error(message);
+    if (Date.now() - warnedAt > 3000) {
+      warnedAt = Date.now();
+      ElMessage.warning(message);
+    }
+    return false;
+  }
+  claimLock();
+  return true;
+}
+
+// 别人接手（或几乎同时开始而更早）：自己转为只读。
+watch(lockHolder, holder => {
+  if (holder) lockNote.value = "";
+  if (!holder || !releaseLock) return;
+  dropLock();
+  ElMessage.warning(`${holder.name} 接手了剪辑工程，已转为只读`);
+});
+
+/** 接手：排到对方前面，对方随即只读；等 1.5 秒让对方最后的改动推上来（实时并入），之后才允许修改。 */
+async function takeOver() {
+  const holder = lockHolder.value;
+  if (!holder || takingOver.value) return;
+  if (holder.claim.kind === "agent") return void ElMessage.warning(lockMessage(holder));
+  takingOver.value = true;
+  try {
+    claimLock(true);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  } finally {
+    takingOver.value = false;
+  }
+}
+
+onBeforeUnmount(dropLock);
 
 // 在线状态：正在剪的工程与选中的片段。
 watch(() => [projectPath.value, selection.value.join(",")] as const, ([path, selected]) => {
@@ -729,8 +864,8 @@ const usedPaths = computed(() => new Set(doc.value.clips.map(clip => clip.src)))
 async function addFiles(paths: string[], track: VideoTrack, at: number | null) {
   const session = projectSession;
   const startAt = at ?? now();
-  const usable = paths.filter(path => mediaKind(path));
-  if (!usable.length) return ElMessage.warning(translate("只有视频、图片和音频能放到时间线上"));
+  const usable = paths.filter(path => mediaKind(path) || isNestedPath(path));
+  if (!usable.length) return ElMessage.warning(translate("只有视频、图片、音频和剪辑工程能放到时间线上"));
   busy.value = t`正在读取 ${usable.length} 个文件…`;
   const settled = await Promise.allSettled(usable.map(path => media.clipFor(path, track.id)));
   if (!currentSession(session)) return;
@@ -766,9 +901,16 @@ async function addFiles(paths: string[], track: VideoTrack, at: number | null) {
 
 const onDrop = (paths: string[], track: VideoTrack, at: number) => void addFiles(paths, track, at);
 
+/** 打开嵌套片段引用的剪辑工程；工程已不在时提示。 */
+async function openNested(path: string) {
+  const found = await media.files.readText(path, 64).then(() => true, () => false);
+  if (!found) return ElMessage.warning(`${translate("找不到剪辑工程")} ${path}`);
+  await openProject(path);
+}
+
 /** 直接放到时间线：视频与图片追加到 V1 末尾，声音放在播放头处。 */
 function addToTimeline(path: string) {
-  const kind = mediaKind(path);
+  const kind = isNestedPath(path) ? "video" : mediaKind(path);
   if (!kind) return;
   void (kind === "audio" ? addFiles([path], firstTrack("audio"), now()) : addFiles([path], magneticTrack(history.content.value), null));
 }
@@ -937,7 +1079,7 @@ function addEffect(kind: VideoEffectKind) {
   selection.value = [effect.id];
 }
 
-const addMarker = (at = now()) => history.set(value => ({ ...value, markers: [...value.markers, { id: uid(), time: at, label: "" }] }));
+const addMarker = (at = now()) => history.set(value => ({ ...value, markers: [...value.markers, { id: uid(), time: at, label: "", ...(currentShare.value && { author: currentShare.value.name }) }] }));
 const markerHere = computed(() => doc.value.markers.some(marker => Math.abs(marker.time - time.value) < 0.5 / doc.value.fps));
 function toggleMarker() {
   const near = doc.value.markers.find(marker => Math.abs(marker.time - now()) < 0.5 / doc.value.fps);
@@ -1133,12 +1275,14 @@ async function runExport(options: VideoExportOptions, signal?: AbortSignal) {
   try {
     let installed: string[] | undefined;
     const output = options.format === "fcpxml"
-      ? await media.writeNew(videoFolders.exports, `${projectName.value}.fcpxml`, docToFcpxml(history.content.value, directory, projectName.value))
+      ? await media.writeNew(videoFolders.exports, `${projectName.value}.fcpxml`, docToFcpxml(await media.flatten(history.content.value, exportSignal), directory, projectName.value))
       : options.format === "jianying"
       ? await media.exportJianying(history.content.value, projectName.value).then(result => { installed = result.installed; return result.folder; })
       : await media.runExport(history.content.value, options, projectName.value, progress => { if (exportState.value) exportState.value.progress = progress; }, exportSignal);
     exportState.value = { state: "done", progress: 1, output, offset: options.range?.start ?? 0 };
     refresh.value++;
+    const broken = nestedPaths(history.content.value).filter(path => media.nestedNotes.has(path));
+    if (broken.length) ElMessage.warning(`${translate("这些嵌套工程不能用，导出时留空")}：${broken.map(path => `${fileName(path)}（${media.nestedNotes.get(path)}）`).join("、")}`);
     if (options.format === undefined || options.format === "mp4") void checkExport(output, options);
     if (installed) {
       if (installed.length) ElMessage.success(`${translate("已放入剪映草稿目录，重新打开剪映即可在草稿列表看到")}：${installed.map(fileName).join("、")}`);
@@ -1181,6 +1325,8 @@ function agentState() {
     projects: (projects.value ?? []).slice(0, 100),
     project: projectPath.value ? { path: projectPath.value, name: projectName.value } : null,
     revision: revisionOf(),
+    // 共享项目里别人正在剪这个工程时，Agent 先告诉用户，不要开始生成素材。
+    lockedBy: lockHolder.value ? { name: lockHolder.value.name, by: lockHolder.value.claim.kind === "agent" ? "agent" : "person" } : null,
     ...(projectPath.value ? describeDoc(history.content.value) : {}),
     playhead: Math.round(time.value * 1000) / 1000,
     selection: selection.value,
@@ -1188,7 +1334,24 @@ function agentState() {
   };
 }
 
+/** 共享项目里改时间线的调用：别人持锁时直接报错不排队；改动期间在线状态显示「X 的 Agent 正在修改」。 */
 async function agentCall(name: string, args: Record<string, unknown>, signal: AbortSignal) {
+  const share = currentShare.value;
+  const changes = name === "editVideo" || name === "undoVideo" || (name === "videoVersions" && args.action === "restore");
+  if (!changes || !share?.online || !projectPath.value) return runAgentCall(name, args, signal);
+  if (lockHolder.value) throw new Error(lockMessage(lockHolder.value));
+  // 15 分钟没有任何改动就放开，防止 Agent 卡住时一直占着。
+  const release = share.claimEdit(videoLockKey(projectPath.value), { label: "Agent", kind: "agent", idle: 15 * 60 * 1000 });
+  agentEditing = true;
+  try {
+    return await runAgentCall(name, args, signal);
+  } finally {
+    agentEditing = false;
+    release();
+  }
+}
+
+async function runAgentCall(name: string, args: Record<string, unknown>, signal: AbortSignal) {
   signal.throwIfAborted();
   if (name === "getVideoEditor") {
     if (!projects.value) await loadProjects();
@@ -1507,6 +1670,7 @@ let sourceRequest = 0;
 async function openSource(path: string, value?: SourceMarks) {
   const session = projectSession;
   const request = ++sourceRequest;
+  if (isNestedPath(path)) return void ElMessage.info(translate("剪辑工程拖到轨道或点 + 添加为嵌套片段；右键可以打开它"));
   if (!mediaKind(path)) return;
   try {
     busy.value = t`正在读取 ${fileName(path)}…`;
@@ -1555,6 +1719,13 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
     const marker = doc.value.markers.find(item => item.id === target.marker)!;
     items.push(
       { label: translate("重命名标记…"), onClick: () => void ElMessageBox.prompt(translate("标签"), translate("标记"), { inputValue: marker.label }).then(({ value }) => { if (currentSession(session)) history.set(current => ({ ...current, markers: current.markers.map(item => (item.id === marker.id ? { ...item, label: value } : item)) })); }, () => {}) },
+      {
+        label: translate("批注意见…"),
+        hint: marker.note ? `${marker.author ? `${marker.author}：` : ""}${marker.note}` : undefined,
+        onClick: () => void ElMessageBox.prompt(translate("写给剪辑的人的意见（留空删除）"), translate("批注"), { inputType: "textarea", inputValue: marker.note ?? "" }).then(({ value }) => {
+          if (currentSession(session)) history.set(current => ({ ...current, markers: current.markers.map(item => (item.id === marker.id ? { ...item, note: value.trim() || undefined, author: currentShare.value?.name ?? item.author } : item)) }));
+        }, () => {}),
+      },
       { label: translate("删除标记"), danger: true, onClick: () => history.set(current => remove(current, [marker.id])) },
     );
   } else if (target.transition) {
@@ -1581,7 +1752,8 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
     const place = clip ? places.value.get(clip.id) : text ? { start: text.start, end: text.start + text.duration } : undefined;
     const inside = clip && place && at > place.start && at < place.end;
     items.push(
-      ...(clip && clip.kind !== "effect" ? [{ label: translate("在源监视器打开"), hint: translate("文件中此片段的入点与出点已标记"), onClick: () => void openSource(clip.src, clip.kind === "image" ? undefined : { in: clip.in, out: clip.out }) }] : []),
+      ...(clip && isNested(clip) ? [{ label: translate("打开被嵌套的工程"), hint: translate("也可以双击片段"), onClick: () => void openNested(clip.src) }, "sep" as const] : []),
+      ...(clip && clip.kind !== "effect" && !isNested(clip) ? [{ label: translate("在源监视器打开"), hint: translate("文件中此片段的入点与出点已标记"), onClick: () => void openSource(clip.src, clip.kind === "image" ? undefined : { in: clip.in, out: clip.out }) }] : []),
       { label: translate("在播放头处切开"), keys: "S", onClick: () => split(ids) },
       ...(clip && canJoin(doc.value, ids) ? [{ label: translate("合并"), hint: translate("与切开的另一段接回"), onClick: () => join(ids) }] : []),
       { label: translate("开头裁到播放头"), keys: "Q", onClick: () => trimToPlayhead("start") },
@@ -1676,6 +1848,10 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
       },
       ...(clipboard ? [{ label: translate("粘贴"), keys: "Ctrl+V", onClick: paste }] : []),
       { label: translate("从画布挑选素材…"), hint: translate("放入源监视器"), onClick: () => { canvasPickerVisible.value = true; } },
+      {
+        label: translate("嵌套剪辑工程"), hint: translate("把另一个剪辑工程作为一个片段放在这里"), disabled: !otherProjects.value.size,
+        submenu: [...otherProjects.value].map(path => ({ label: path.replace(/\.json$/i, ""), onClick: () => void addFiles([path], target.track?.kind === "video" && !target.track.locked ? target.track : magneticTrack(history.content.value), at) })),
+      },
     );
   }
   if (target.track && !target.item && !target.transition) {
@@ -1697,7 +1873,9 @@ function timelineMenu(event: MouseEvent, target: MenuTarget, at: number) {
 function assetMenu(event: MouseEvent, path: string) {
   const kind = mediaKind(path);
   const items: MenuItem[] = [
-    { label: translate("在源监视器打开"), hint: translate("标记入出点后插入或覆盖"), onClick: () => void openSource(path) },
+    isNestedPath(path)
+      ? { label: translate("打开这个剪辑工程"), onClick: () => void openNested(path) }
+      : { label: translate("在源监视器打开"), hint: translate("标记入出点后插入或覆盖"), onClick: () => void openSource(path) },
     "sep",
     ...(kind === "audio" ? [{ label: translate("添加到播放头处的音频轨"), onClick: () => void addFiles([path], firstTrack("audio"), now()) }] : [
       { label: translate("添加到 V1 末尾"), onClick: () => void addFiles([path], magneticTrack(history.content.value), null) },
@@ -1903,6 +2081,26 @@ defineExpose({ ready, flushSave, cancelSave, agentCall, folders: videoFolders })
   color: var(--el-text-color-primary);
 
   &.resizing { cursor: col-resize; user-select: none; }
+
+  .lockBanner {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: var(--el-border-radius-base);
+    background: var(--el-bg-color);
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+
+    &.locked { border-color: var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); color: var(--el-text-color-primary); }
+    .lockDot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
+    .headIcon { display: inline-flex; padding: 2px; border: none; background: none; color: inherit; cursor: pointer; }
+  }
+
+  // 别人在剪：属性面板只能看，不能改（修改本身也会被拒绝）。
+  &.readOnly .inspectorBody :is(input, textarea, select, button, .el-slider, .el-select, .el-switch, .el-input-number, .el-color-picker, .el-radio-group, .el-checkbox, .el-segmented) { pointer-events: none; }
 
   .spacer { flex: 1; }
 

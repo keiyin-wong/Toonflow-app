@@ -11,6 +11,7 @@ import { autoColorPatch, colorStats, describeColor, type ColorStats, type RgbFra
 import { onsetEnvelope, placeAngles, showAngle, syncOffset } from "./multicam";
 import { captionLines, fillerIndices, removeWords, repeatIndices, timelineWords, type Word } from "./transcript";
 import { captionPresets } from "./presets";
+import { isNested, isNestedPath } from "./nested";
 import { builtinLuts, builtinPrefix } from "./lut";
 import { addSceneMarkers, sceneTimes, splitAtScenes, type SceneChange, type SceneOptions } from "./scenes";
 import { addBeatMarkers, cutToBeats, detectBeats, detectSilence, gainFor, loudness, removeSpans, setVolumes, timelineBeats, type Beats, type Samples, type SilenceOptions, type Span } from "./audioAnalysis";
@@ -90,7 +91,7 @@ export async function probeOps(ops: Op[], clipFor: (path: string, track: string)
     if (op.op !== "addMedia" && !(op.op === "watermark" && op.image)) continue;
     for (const path of op.op === "addMedia" ? op.paths : [op.image!]) {
       if (clips.has(path)) continue;
-      if (!mediaKind(path)) throw new Error(`${path} 不是视频、图片或音频，不能放到时间线上`);
+      if (!mediaKind(path) && !isNestedPath(path)) throw new Error(`${path} 不是视频、图片、音频或剪辑工程，不能放到时间线上`);
       const clip = await clipFor(path, "");
       if (!clip) throw new Error(`无法读取 ${path}`);
       clips.set(path, clip);
@@ -547,7 +548,7 @@ export function describeDoc(doc: VideoDoc) {
     clips: doc.clips.map(clip => {
       const place = places.get(clip.id)!;
       return {
-        id: clip.id, track: clip.track, kind: clip.kind, name: clip.name, ...(clip.kind !== "effect" && { src: clip.src }),
+        id: clip.id, track: clip.track, kind: clip.kind, name: clip.name, ...(clip.kind !== "effect" && { src: clip.src }), ...(isNested(clip) && { nested: true }),
         start: round(place.start), end: round(place.end), in: round(clip.in), out: round(clip.out),
         ...(clip.srcDuration && { srcDuration: round(clip.srcDuration) }), ...(clip.width && clip.height && { size: `${clip.width}x${clip.height}` }), ...(clip.fit && clip.fit !== "fit" && { fit: clip.fit }), ...(clip.speed && clip.speed !== 1 && { speed: clip.speed }),
         ...(clip.volume !== undefined && { volume: clip.volume }), ...(clip.muted && { muted: true }), ...(clip.hidden && { hidden: true }),
@@ -558,6 +559,6 @@ export function describeDoc(doc: VideoDoc) {
       id: text.id, track: text.track, text: text.text.length > 200 ? `${text.text.slice(0, 200)}…` : text.text,
       start: round(text.start), end: round(text.start + text.duration), ...(text.shape && { shape: text.shape.kind }), ...(text.template && { template: text.template.kind }),
     })).sort((a, b) => a.track.localeCompare(b.track) || a.start - b.start),
-    markers: doc.markers.map(({ id, time, label }) => ({ id, time: round(time), label })),
+    markers: doc.markers.map(({ id, time, label, note, author }) => ({ id, time: round(time), label, ...(note && { note }), ...(author && { author }) })),
   };
 }

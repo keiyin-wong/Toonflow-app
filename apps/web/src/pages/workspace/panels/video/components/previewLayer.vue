@@ -36,7 +36,7 @@ const src = ref("");
 const isVideo = computed(() => props.clip.kind === "video");
 
 let held: ReturnType<Media["acquire"]> | undefined;
-watch(() => props.clip.src, path => {
+watch(() => media.real(props.clip.src), path => {
   src.value = "";
   held?.release();
   const current = held = media.acquire(path);

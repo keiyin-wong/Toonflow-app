@@ -76,3 +76,37 @@ export function filePaths(values: Iterable<string>) {
   }
   return found;
 }
+
+/**
+ * 把条目改动直接应用到已解码的文档上：只替换变化的条目，其余对象保持原引用。
+ * 用于把别人的改动并进本地内容和撤销历史（rebase），撤销时只退回自己的改动。
+ */
+export function patchDoc<T extends object>(doc: T, ops: Op[]): T {
+  const next = { ...doc } as Record<string, unknown>;
+  const lists = new Map<string, { items: Map<string, unknown>; order?: string[] }>();
+  const listOf = (name: string) => {
+    let list = lists.get(name);
+    if (!list) {
+      const current = keyedArray(next[name]) ? next[name] as { id: string }[] : [];
+      list = { items: new Map(current.map(item => [item.id, item])) };
+      lists.set(name, list);
+    }
+    return list;
+  };
+  for (const { k, v } of ops) {
+    const slash = k.indexOf("/");
+    if (slash > 0) {
+      const list = listOf(k.slice(0, slash));
+      if (v === null) list.items.delete(k.slice(slash + 1));
+      else list.items.set(k.slice(slash + 1), JSON.parse(v));
+    } else if (k.endsWith("#")) listOf(k.slice(0, -1)).order = v === null ? [] : JSON.parse(v);
+    else if (v === null) delete next[k];
+    else next[k] = JSON.parse(v);
+  }
+  for (const [name, list] of lists) {
+    const order = (list.order ?? (keyedArray(next[name]) ? (next[name] as { id: string }[]).map(item => item.id) : [])).filter(id => list.items.has(id));
+    const seen = new Set(order);
+    next[name] = [...order, ...[...list.items.keys()].filter(id => !seen.has(id))].map(id => list.items.get(id));
+  }
+  return next as T;
+}

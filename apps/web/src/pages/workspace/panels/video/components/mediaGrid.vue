@@ -22,6 +22,7 @@
           <span class="thumbPicture">
             <img v-if="thumbs[entry.path]" :src="thumbs[entry.path]!" alt="" draggable="false" />
             <icon-music v-else-if="mediaKind(entry.name) === 'audio'" :size="28" stroke="1.4" />
+            <icon-movie v-else-if="isNestedPath(entry.name)" :size="28" stroke="1.4" />
             <icon-photo v-else :size="26" stroke="1.2" class="placeholder" />
             <span v-if="lengths[entry.path]" class="thumbLength">{{ clock(lengths[entry.path]!) }}</span>
             <span v-if="used.has(entry.path)" class="thumbUsed">✓</span>
@@ -43,13 +44,14 @@ import type { Media } from "../media";
 import { videoFolders } from "../media";
 import { assetDragType } from "../sourceEdit";
 import { mediaKind } from "../timeline";
+import { isNestedPath } from "../nested";
 
 type Entry = { name: string; path: string; type: "file" | "directory" };
 
 /**
  * 素材网格：浏览工作区文件夹中的视频、图片与音频缩略图（子文件夹在前）。点击在源监视器观看，拖到轨道添加，+ 直接添加整个文件；☆ 收藏文件或文件夹。
  */
-const props = withDefaults(defineProps<{ directory: string; used: Set<string>; kind?: "all" | "audio"; refresh?: number; reveal?: { path: string; key: number } | null }>(), { kind: "all", refresh: 0, reveal: null });
+const props = withDefaults(defineProps<{ directory: string; used: Set<string>; kind?: "all" | "audio"; refresh?: number; reveal?: { path: string; key: number } | null; projects?: Set<string> }>(), { kind: "all", refresh: 0, reveal: null, projects: () => new Set() });
 const emit = defineEmits<{ open: [path: string]; add: [path: string]; menu: [event: MouseEvent, path: string] }>();
 const media = inject<Media>("videoMedia")!;
 const path = ref("");
@@ -70,14 +72,15 @@ async function reload() {
     if (folder !== path.value) return;
     entries.value = [
       ...list.filter(entry => entry.type === "directory" && !hidden.has(entry.name.toLowerCase()) && !entry.name.startsWith(".")),
-      ...list.filter(entry => entry.type === "file" && fits(entry.name)),
+      // 其他剪辑工程也列出，拖到轨道或 + 添加为嵌套片段。
+      ...list.filter(entry => entry.type === "file" && (fits(entry.name) || (props.kind === "all" && props.projects.has(entry.path)))),
     ];
   } catch {
     entries.value = [];
   }
 }
 watch(path, () => { entries.value = null; void reload(); }, { immediate: true });
-watch(() => props.refresh, () => void reload());
+watch(() => [props.refresh, props.projects], () => void reload());
 
 // 外部要求定位某个文件（如刚下载到素材的 MP3）：打开它所在的文件夹，滚动到它并闪烁高亮。
 const root = ref<HTMLElement>();
@@ -111,7 +114,7 @@ const shown = computed(() => (showFavorites.value ? favoriteEntries.value : entr
 // 只为显示的文件生成缩略图与时长。
 watch(shown, list => {
   for (const entry of list ?? []) {
-    if (entry.type !== "file" || entry.path in thumbs) continue;
+    if (entry.type !== "file" || entry.path in thumbs || isNestedPath(entry.name)) continue;
     thumbs[entry.path] = null;
     if (mediaKind(entry.name) !== "audio") void media.thumbOf(entry.path).then(url => { thumbs[entry.path] = url; });
     if (mediaKind(entry.name) !== "image") void media.probe(entry.path).then(info => { lengths[entry.path] = info.duration; }, () => {});

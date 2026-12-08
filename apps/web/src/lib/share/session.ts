@@ -12,13 +12,15 @@ export type EditKind = "edit" | "generate" | "agent";
 export type EditClaim = { key: string; label: string; since: number; kind?: EditKind };
 export type PresenceState = { doc?: string; panel?: DocKind; selection?: string[]; agent?: boolean; editing?: EditClaim[] | EditClaim | null };
 /**
- * idle：没有改动超过 IDLE_RELEASE_MS 时自动撤销并调用 onExpire（生成、Agent 修改传 false，跑多久都不放）；
+ * idle：没有改动超过 IDLE_RELEASE_MS 时自动撤销并调用 onExpire；传 false 跑多久都不放（生成），传毫秒数按这个时长放开（Agent 修改，防止卡住时一直占着）；
  * takeover：接手别人的编辑，排到对方前面，对方那边随之变为只读。
  */
-export type ClaimOptions = { label?: string; kind?: EditKind; idle?: boolean; takeover?: boolean; onExpire?: () => void };
-type ClaimHolder = { label: string; kind: EditKind; idle: boolean; onExpire?: () => void };
+export type ClaimOptions = { label?: string; kind?: EditKind; idle?: boolean | number; takeover?: boolean; onExpire?: () => void };
+type ClaimHolder = { label: string; kind: EditKind; idleMs: number | null; onExpire?: () => void };
 export const IDLE_RELEASE_MS = 5 * 60 * 1000;
 export const nodeLockKey = (nodeId: string) => `node:${nodeId}`;
+/** 剪辑工程一条时间线一把锁；批注标记（markers）不受锁限制。 */
+export const videoLockKey = (path: string) => `video:${path}`;
 export const claimsOf = (state: PresenceState | null | undefined): EditClaim[] => !state?.editing ? [] : Array.isArray(state.editing) ? state.editing : [state.editing];
 /** 宣告在别人那里显示的动作。 */
 export const claimAction = (claim: { kind?: EditKind }) => claim.kind === "generate" ? "正在生成" : claim.kind === "agent" ? "的 Agent 正在修改" : "正在编辑";
@@ -280,6 +282,7 @@ export class ShareSession {
       const node = /^nodes\/(.+)$/.exec(op.k)?.[1];
       if (node) this.touch(nodeLockKey(node));
     }
+    if (kind === "video" && ops.some(op => !op.k.startsWith("markers"))) this.touch(videoLockKey(key));
     this.send(key, ops);
     // 文档里新出现的文件路径立即推送，别人收到条目时文件已在服务器上（或很快到达）。
     const known = filePaths(before.values());
@@ -496,7 +499,8 @@ export class ShareSession {
       this.claims.set(key, entry);
     }
     if (ahead) entry.since = Math.min(entry.since, ahead.claim.since - 1);
-    const holder: ClaimHolder = { label: options.label ?? "节点", kind: options.kind ?? "edit", idle: options.idle !== false, onExpire: options.onExpire };
+    const idleMs = options.idle === false ? null : typeof options.idle === "number" ? options.idle : IDLE_RELEASE_MS;
+    const holder: ClaimHolder = { label: options.label ?? "节点", kind: options.kind ?? "edit", idleMs, onExpire: options.onExpire };
     entry.holders.add(holder);
     entry.active = Date.now();
     this.publishClaims();
@@ -523,7 +527,9 @@ export class ShareSession {
   private expireIdle() {
     const expired: ClaimHolder[] = [];
     for (const [key, entry] of this.claims) {
-      if (Date.now() - entry.active < IDLE_RELEASE_MS || [...entry.holders].some(holder => !holder.idle)) continue;
+      // 每个宣告都过了各自的闲置时长才撤销；有一个不限时（生成）就不放。
+      const holders = [...entry.holders];
+      if (holders.some(holder => holder.idleMs === null) || Date.now() - entry.active < Math.max(...holders.map(holder => holder.idleMs!))) continue;
       this.claims.delete(key);
       expired.push(...entry.holders);
     }
