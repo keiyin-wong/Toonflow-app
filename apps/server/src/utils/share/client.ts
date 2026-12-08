@@ -28,8 +28,10 @@ function serial<T>(directory: string, task: () => Promise<T>) {
 
 export async function readMarker(directory: string): Promise<Marker> {
   const text = await readFile(resolve(directory, markerName), "utf8").catch(() => fail("这个项目不是共享项目", 404));
-  const marker = JSON.parse(text) as Partial<Marker>;
+  const marker = JSON.parse(text) as Partial<Marker> & { left?: boolean };
   if (typeof marker.id !== "string" || typeof marker.server !== "string") fail("共享标记文件无效");
+  // 已退出共享：标记留着以便重新加入，期间按本地项目处理，不推送也不下载。
+  if (marker.left === true) fail("这个项目已退出共享", 404);
   return { id: marker.id, name: typeof marker.name === "string" ? marker.name : "", server: marker.server };
 }
 

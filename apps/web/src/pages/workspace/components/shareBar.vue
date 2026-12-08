@@ -13,6 +13,33 @@
       <el-tooltip v-if="progress?.running" :content="`同步文件 ${progress.done}/${progress.total}`" placement="bottom" :showArrow="false">
         <span class="syncing"><icon-loader-2 class="isLoading" :size="14" aria-hidden="true" />{{ progress.done }}/{{ progress.total }}</span>
       </el-tooltip>
+      <el-dropdown v-if="session.status.value !== 'removed'" trigger="click" placement="bottom-end" :disabled="leaving" @command="onShareCommand">
+        <el-button class="menuButton" size="small" text :loading="leaving" aria-label="共享选项" title="共享选项">
+          <icon-chevron-down :size="14" aria-hidden="true" />
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="leave">我不共享了（只有我）</el-dropdown-item>
+            <el-dropdown-item command="stopAll" divided>大家都不共享了…</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </template>
+    <template v-else-if="leftMarker">
+      <span class="leftName" :title="leftMarker.server">已退出共享「{{ leftMarker.name }}」</span>
+      <el-button class="shareButton" size="small" text :loading="rejoining" @click="rejoin">
+        <icon-share class="shareIcon" :size="14" aria-hidden="true" />重新加入
+      </el-button>
+      <el-dropdown trigger="click" placement="bottom-end" :disabled="rejoining" @command="forget">
+        <el-button class="menuButton" size="small" text aria-label="更多" title="更多">
+          <icon-chevron-down :size="14" aria-hidden="true" />
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="forget">不再加入，作为普通本地项目</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </template>
     <el-button v-else class="shareButton" size="small" text :loading="publishing" :disabled="!workspaceStore.project" @click="publish">
       <icon-share class="shareIcon" :size="14" aria-hidden="true" />共享
@@ -41,24 +68,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, h, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconCloudOff, IconLoader2, IconShare } from "@tabler/icons-vue";
+import { IconChevronDown, IconCloudOff, IconLoader2, IconShare } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { errorText, markerName, shareHost, shareSettings, startSync, syncStatus, type SyncProgress } from "@/lib/share/api";
-import { claimsOf, currentShare, encodeDoc, listDocuments, openShare, type PresenceState } from "@/lib/share/session";
+import { errorText, hostRequest, markerName, shareHost, shareSettings, startSync, syncStatus, type ShareMarker, type ShareProject, type SyncProgress } from "@/lib/share/api";
+import { claimsOf, currentShare, encodeDoc, listDocuments, openShare, readMarker, type PresenceState } from "@/lib/share/session";
 
 const props = defineProps<{ beforeShare?: () => Promise<void> }>();
 const workspaceStore = useWorkspaceStore();
 const session = currentShare;
 const publishing = ref(false);
 const detaching = ref(false);
+const leaving = ref(false);
+const rejoining = ref(false);
+/** 本机已退出共享的项目：显示「重新加入」。 */
+const leftMarker = ref<ShareMarker | null>(null);
 const progress = ref<SyncProgress | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 
 watch(() => workspaceStore.project?.directory, directory => {
-  void openShare(directory).then(started => { if (started) pollProgress(); }).catch(error => ElMessage.error(errorText(error, "共享项目连接失败")));
+  leftMarker.value = null;
+  void openShare(directory).then(started => {
+    if (started) pollProgress();
+    else if (directory) void loadLeft(directory);
+  }).catch(error => ElMessage.error(errorText(error, "共享项目连接失败")));
 }, { immediate: true });
 onBeforeUnmount(() => {
   clearInterval(pollTimer);
@@ -125,6 +160,90 @@ async function detach() {
   } catch (error) {
     ElMessage.error(errorText(error, "转换失败"));
   } finally { detaching.value = false; }
+}
+
+async function loadLeft(directory: string) {
+  const marker = await readMarker(directory);
+  if (marker?.left && workspaceStore.project?.directory === directory) leftMarker.value = marker;
+}
+
+/** 共享菜单：只有本机退出（leave），或从服务器删除、所有人停止共享（stopAll）。 */
+async function onShareCommand(command: string) {
+  const value = session.value;
+  if (!value || leaving.value) return;
+  const others = value.peers.value.length;
+  const name = value.projectName.value || value.marker.name;
+  try {
+    if (command === "leave") {
+      await ElMessageBox.confirm(`只有你这台电脑停止同步，${others ? `在线的 ${others} 个人` : "其他人"}继续一起编辑。本机文件都留着，之后可以点「重新加入」回到同一个共享项目。`, "我不共享了", { confirmButtonText: "退出共享", cancelButtonText: "取消", type: "info" });
+    } else {
+      await ElMessageBox.confirm(`从服务器删除「${name}」，所有人都停止同步。${others ? `正在编辑的 ${others} 个人会被断开。` : ""}服务器上的画布、剪辑工程和文件会被删除，无法恢复；每个人电脑上的文件都留着。`, "大家都不共享了", { confirmButtonText: "删除并停止共享", cancelButtonText: "取消", type: "warning", confirmButtonClass: "el-button--danger" });
+    }
+  } catch { return; }
+  leaving.value = true;
+  try {
+    if (command === "leave") {
+      await value.leave();
+      leftMarker.value = { ...value.marker, left: true };
+    } else {
+      await hostRequest(value.marker.server, shareSettings().password, "projects/remove", { method: "POST", body: JSON.stringify({ id: value.marker.id }) });
+      await value.detach();
+    }
+    if (currentShare.value === value) currentShare.value = null;
+    clearInterval(pollTimer);
+    progress.value = null;
+    ElMessage.success(command === "leave" ? "已退出共享，本机文件都还在" : "已停止共享，项目转为本地项目");
+  } catch (error) {
+    ElMessage.error(errorText(error, "操作失败"));
+  } finally { leaving.value = false; }
+}
+
+/** 已退出共享的项目重新加入：用回同一个文件夹，连上后以服务器版本为准，本机新建的文档加入共享。 */
+async function rejoin() {
+  const marker = leftMarker.value;
+  const project = workspaceStore.project;
+  if (!marker || !project || rejoining.value) return;
+  try {
+    await ElMessageBox.confirm(h("div", [
+      h("p", `重新加入「${marker.name}」，用回这个文件夹：`),
+      h("p", "· 你退出期间新建的画布、剪辑工程会加入共享。"),
+      h("p", "· 大家都有的画布和剪辑工程以服务器上的为准，你这段时间对它们的修改会被覆盖。"),
+      h("p", "· 两边都改过的其他文件，本机版本另存为 .conflict 副本。"),
+    ]), "重新加入共享", { confirmButtonText: "重新加入", cancelButtonText: "取消", type: "info" });
+  } catch { return; }
+  rejoining.value = true;
+  try {
+    const projects = await hostRequest<ShareProject[]>(marker.server, shareSettings().password, "projects/list");
+    if (!projects.some(item => item.id === marker.id)) {
+      rejoining.value = false;
+      try {
+        await ElMessageBox.confirm("服务器上已没有这个共享项目，可能已被删除。转为普通本地项目吗？之后想和别人一起编辑，再点「共享」。", "无法重新加入", { confirmButtonText: "转为本地项目", cancelButtonText: "取消", type: "warning" });
+      } catch { return; }
+      return forget();
+    }
+    await props.beforeShare?.();
+    if (workspaceStore.project?.directory !== project.directory) return;
+    const { left: _left, ...joined } = marker;
+    await useWorkspaceFiles(project.directory).writeJson(markerName, joined);
+    leftMarker.value = null;
+    if (await openShare(project.directory)) pollProgress();
+    ElMessage.success("已重新加入共享");
+  } catch (error) {
+    ElMessage.error(errorText(error, "重新加入失败"));
+  } finally { rejoining.value = false; }
+}
+
+/** 不再加入：删掉已退出的标记，回到普通本地项目，「共享」按钮重新出现。 */
+async function forget() {
+  const project = workspaceStore.project;
+  if (!project || !leftMarker.value) return;
+  try {
+    await useWorkspaceFiles(project.directory).remove(markerName);
+    leftMarker.value = null;
+    ElMessage.success("已转为本地项目");
+  } catch (error) {
+    ElMessage.error(errorText(error, "转换失败"));
+  }
 }
 
 /** 共享当前项目：在服务器建项目并上传画布、剪辑工程，写标记文件，再后台上传全部文件。 */
@@ -229,6 +348,16 @@ async function publish() {
 
   .shareButton { height: 24px; padding: 0 8px; }
   .shareIcon { margin-inline-end: 4px; }
+  .menuButton { width: 22px; height: 22px; padding: 0; }
+
+  .leftName {
+    overflow: hidden;
+    max-width: 200px;
+    padding-inline-start: 6px;
+    color: var(--el-text-color-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .isLoading { animation: spin 1s linear infinite; }

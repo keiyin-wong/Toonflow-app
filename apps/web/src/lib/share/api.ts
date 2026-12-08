@@ -3,7 +3,8 @@ import axios from "axios";
 import { settings } from "@/stores/settings";
 
 export type ShareSettings = { hostEnabled: boolean; hostPassword: string; server: string; password: string; name: string };
-export type ShareMarker = { id: string; name: string; server: string };
+/** left：本机已退出共享，标记留着以便「重新加入」，期间按本地项目处理。 */
+export type ShareMarker = { id: string; name: string; server: string; left?: boolean };
 export type ShareProject = { id: string; name: string; createdAt: number; docs: number; files: number; online: number };
 export type SyncProgress = { running: boolean; phase: string; total: number; done: number; bytes: number; pushed: number; pulled: number; conflicts: string[]; error: string; finishedAt: number };
 export const markerName = "toonflowShare.json";

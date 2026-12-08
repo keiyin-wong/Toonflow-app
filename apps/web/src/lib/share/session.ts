@@ -191,6 +191,12 @@ export class ShareSession {
     await this.files.remove(markerName);
   }
 
+  /** 只有本机退出共享：断开连接，标记改为已退出，之后可在同一文件夹重新加入。别人继续共享。 */
+  async leave() {
+    this.close();
+    await this.files.writeJson(markerName, { ...this.marker, left: true });
+  }
+
   close() {
     if (this.closed) return;
     if (this.token && this.status.value !== "removed") void this.host("leave", { token: this.token }).catch(() => {});
@@ -624,20 +630,20 @@ export function claimNode(nodeId: string, options?: ClaimOptions) {
 export async function readMarker(directory: string) {
   try {
     const marker = await useWorkspaceFiles(directory).readJson<Partial<ShareMarker>>(markerName);
-    return typeof marker?.id === "string" && typeof marker.server === "string" ? { id: marker.id, name: marker.name ?? "", server: marker.server } : null;
+    return typeof marker?.id === "string" && typeof marker.server === "string" ? { id: marker.id, name: marker.name ?? "", server: marker.server, left: marker.left === true } : null;
   } catch {
     return null;
   }
 }
 
-/** 打开项目时调用：是共享项目就建立会话，否则清掉旧会话。 */
+/** 打开项目时调用：是共享项目就建立会话，否则清掉旧会话。已退出共享的项目不连接。 */
 export async function openShare(directory: string | undefined) {
   if (currentShare.value?.directory === directory && directory) return currentShare.value;
   currentShare.value?.close();
   currentShare.value = null;
   if (!directory) return null;
   const marker = await readMarker(directory);
-  if (!marker) return null;
+  if (!marker || marker.left) return null;
   currentShare.value = new ShareSession(directory, marker);
   return currentShare.value;
 }
