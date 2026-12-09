@@ -34,7 +34,7 @@
             filterable
             :loading="modelsLoading"
             :disabled="busy"
-            placeholder="选择模型"
+            :placeholder="missingModel || '选择模型'"
             aria-label="音频生成模型"
             noDataText="请先在设置中添加音频模型"
             placement="top-start"
@@ -70,7 +70,7 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElLoading, ElOption, ElOptionGroup } from "element-plus";
 import { IconArrowUp, IconGauge, IconMusicBolt, IconPlayerStop, IconScissors, IconTransfer, IconTextRecognition } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
+import { findNodeModel, getNodeModelIdentity, getNodeModelKey, missingNodeModelText, getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
@@ -131,6 +131,8 @@ const { generating, pendingRecovery, cancelling } = generationState;
 const busy = computed(() => generating.value || uploading.value || deleting.value || transcribing.value || !!actions.value?.processing);
 watch(busy, value => { if (!value && modelsRefreshPending) void refreshProviderModels(); });
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
+/** 节点用的模型本机没有（共享项目里别人的自定义模型等）：保留原选择，提示用户选本机模型。 */
+const missingModel = computed(() => missingNodeModelText(models.value, data.value.model));
 const modelMemory = useNodeModelMemory("audio");
 useModelForm(data, selectedModel);
 const modelGroups = computed(() => groupNodeModels(models.value));
@@ -225,7 +227,7 @@ async function startGeneration() {
     return { status: "generating" };
   }
   const input = generationInput.value;
-  if (!input) throw new Error("请先选择音频模型");
+  if (!input) throw new Error(missingModel.value || "请先选择音频模型");
   if (!generationPrompt.value) throw new Error("请输入生成提示词或待朗读文本");
   if (!referencesAllowed(refList.value)) throw new Error("图片和音频不能同时引用，且合计最多引用一个；文本数量不限");
   if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
@@ -289,6 +291,7 @@ nodeEvent.on("delete", async () => {
 function getConfig() {
   return {
     config: { providerId: selectedModel.value?.providerId ?? "", modelId: selectedModel.value?.modelId ?? "", language: data.value.language, sampleRate: data.value.sampleRate, format: data.value.format, other: { ...data.value.other } },
+    ...(missingModel.value && { unavailableModel: missingModel.value }),
     models: models.value,
     languages: languageOptions,
     sampleRates: sampleRateOptions,

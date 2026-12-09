@@ -60,7 +60,7 @@
             filterable
             :loading="modelsLoading"
             :disabled="generating || deleting"
-            placeholder="选择模型"
+            :placeholder="missingModel || '选择模型'"
             aria-label="生成模型"
             noDataText="请先在设置中添加视频模型"
             placement="top-start"
@@ -109,7 +109,7 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { findNodeModel, getNodeModelIdentity, getNodeModelKey, missingNodeModelText, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
@@ -169,6 +169,8 @@ watch(generating, value => { if (!value && !disposed && !deleting.value && !mode
 // ACT: 供应商未声明视频比例范围，沿用界面的通用比例，具体支持范围由供应商校验。
 const ratioOptions = ["16:9", "9:16", "1:1", "4:3", "3:4"];
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
+/** 节点用的模型本机没有（共享项目里别人的自定义模型等）：保留原选择，提示用户选本机模型。 */
+const missingModel = computed(() => missingNodeModelText(models.value, data.value.model));
 const modelMemory = useNodeModelMemory("video");
 useModelForm(data, selectedModel);
 const selectedMode = computed(() => selectedModel.value?.mode?.find((item) => JSON.stringify(item) === data.value.mode) as NodeVideoRequest["mode"]);
@@ -375,7 +377,7 @@ async function startGeneration() {
     return value;
   }) : data.value.prompt;
   const input = getGenerationInput(prompt);
-  if (!choice || !input) throw new Error("请先选择视频模型");
+  if (!choice || !input) throw new Error(missingModel.value || "请先选择视频模型");
   if (!input.prompt) throw new Error("请输入生成提示词");
   if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
   for (const match of input.prompt.matchAll(/\{\{ref (\d+)\}\}/g)) {
@@ -440,6 +442,7 @@ function getConfig() {
       generateAudio: data.value.generateAudio,
       other: data.value.other,
     },
+    ...(missingModel.value && { unavailableModel: missingModel.value }),
     models: models.value,
     ratios: ratioOptions,
     matchingModes: matchingModes.value,

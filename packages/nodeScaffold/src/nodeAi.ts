@@ -57,6 +57,20 @@ export function useNodeModelSelection<T extends ModelIdentity>(models: MaybeRefO
   return selected;
 }
 
+/**
+ * 节点保存的模型本机没有（如共享项目里别人配置的自定义模型）时返回提示，否则返回空串。
+ * 不自动换成本机默认模型：改了会同步给别人、覆盖对方的选择，也会悄悄换供应商和价格；由用户自己选本机模型。
+ */
+export function missingNodeModelText(models: readonly ModelIdentity[], selection: string) {
+  if (!models.length || !selection || findNodeModel(models, selection)) return "";
+  let modelId = "";
+  try {
+    const value: unknown = JSON.parse(selection);
+    if (Array.isArray(value) && typeof value[1] === "string") modelId = value[1];
+  } catch { /* 旧格式按无名称处理 */ }
+  return modelId ? `本机没有模型「${modelId}」，请选择本机模型` : "本机没有这个模型，请选择本机模型";
+}
+
 export type NodeModelMemory = { get(type: string): string; set(type: string, key: string): void };
 
 // 宿主未提供记忆能力时读取为空、写入忽略，节点回退到首个可用模型。
