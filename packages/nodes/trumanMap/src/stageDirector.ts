@@ -919,14 +919,28 @@ export function planStageActs(source: SceneDocument, input: StageActInput, optio
     // 最后停在坐、跪、躺、蹲、抱臂的人用直接控制：姿势一直保持到片尾（导航轨道的动作做完会站回来，片尾又随镜头变长）。
     if (actor.state && (actor.rig || actor.object.asset.shape === "person") && !actor.vehicle && !actor.animal) actor.needsObject = true;
     const objectActor = actor.needsObject && !actor.vehicle && !actor.animal;
-    if (!objectActor && actor.steps.some(step => step.kind === "effect") && actor.steps.some(step => step.kind !== "effect")) {
+    // ACT: 原来的导航走位接着加坐下、看向某点、停在坐蹲姿势，会改成直接控制；直接控制轨道不收move，保留的走位改成直接控制的走路再编译，
+    // 否则整条轨道过不了校验（“导航轨道使用move/pose…”，2026-12-13 实例）。
+    if (objectActor && actor.kept.some(clip => clip.kind === "move")) {
+      actor.steps.push(...actor.kept.flatMap((clip): Step[] => {
+        if (clip.kind !== "move" || clip.enabled === false) return [];
+        const path = clip.points.map(([x, , z]) => ({ x, z }));
+        const duration = round((clip.sourceOut - clip.sourceIn) / clip.rate);
+        const speed = Math.max(0.1, path.reduce((sum, p, i) => i ? sum + dist(path[i - 1]!, p) : 0, 0) / Math.max(0.1, duration));
+        return [{ kind: "walk", start: round(clip.start), duration, path, y: actor.y, speed, verb: { kind: "walk", name: "走到", speed, ...(clip.traversal === "crouch" ? { crouch: true } : {}) }, label: clip.name }];
+      }));
+      actor.kept = actor.kept.filter(clip => clip.kind !== "move");
+    }
+    const moving = actor.steps.some(step => step.kind !== "effect") || actor.kept.some(clip => clip.kind === "move");
+    if (!objectActor && moving && actor.steps.some(step => step.kind === "effect")) {
       actor.steps = actor.steps.filter(step => step.kind !== "effect");
       notes.push(`${actor.label}在移动，同一个物体不能同时又走又起火冒烟，效果没加；可以给它旁边的东西加`);
     }
     const clips = objectActor ? compileObjectActor(actor, { route: (a, b) => gridPath(a, b, obstacles, half, environmentBlocked), floorAt, positionOf: id => { const other = document.objects.find(item => item.id === id); return other ? positionOf(other) : undefined; } }, options.createId) : compileNavActor(actor, stageEnd, options.createId);
     const parkour = actor.steps.some(step => step.kind === "walk" && step.verb.kind === "walk" && step.verb.parkour);
     const previous = actor.track;
-    const objectTrack = actor.needsObject || actor.vehicle && actor.steps.every(step => step.kind === "effect");
+    // 轨道类型跟着编译方式走：车辆、动物要直接控制也还是按导航编译，只有纯效果才用直接控制轨道。
+    const objectTrack = objectActor || !moving;
     const track: PerformanceTrack = {
       id: previous?.id ?? options.createId(), objectId: object.id, name: (previous?.name && !previous.name.startsWith("台词·") ? previous.name : object.name).slice(0, 160),
       points: [[object.position.x, object.position.y, object.position.z]],
