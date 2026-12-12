@@ -22,6 +22,7 @@ import { reviewSkeletalMotion } from "./skeletalMotionReview";
 import { characterAnimationCatalog, getCharacterAnimation } from "./characterAnimations";
 import { applyTakeMove, applyTakeSize, applyTakeAngle, cameraAngleKinds, setFilmFormat, cameraMoveKinds, cameraTrackSchema, getCameraFocalLength, getCamerasDuration, getCameraShotAt, getProgramSegments, minFilmSeconds, numberProgramSegments, shotSizeKinds, updateCameraTake, type SceneCamera } from "./cameraDocument";
 import { measureAssetFootprint } from "./setDressing";
+import type { PerformancePreviewParams } from "./sceneObservation";
 import { describeStage, diagnoseWalk, planStageActs, resolveStageRef, stageLabels, stageVerbNames, type StageActInput } from "./stageDirector";
 import { editProgramShots, parseFilmFormat, parsePace, performanceBeats, planExplicitShots, planPerformanceCoverage, stagePoseAt, tidyShotOverlaps } from "./stageShots";
 import type { StageGeometry } from "./stageSeats";
@@ -72,6 +73,8 @@ type DraftOptions = {
   observe: (document: SceneDocument, signal?: AbortSignal) => Promise<HolodeckObservation>;
   inspect?: (document: SceneDocument, signal?: AbortSignal) => Promise<LifePlanningContext>;
   rehearse?: (document: SceneDocument, params: { trackIds?: string[]; maxSeconds?: number }, signal?: AbortSignal) => Promise<unknown>;
+  /** 表演联系表：按成片时间取几帧真实画面拼成一张图（无界面时不给）。 */
+  preview?: (document: SceneDocument, params: PerformancePreviewParams, signal?: AbortSignal) => Promise<HolodeckObservation>;
   validateAsset?: (asset: SceneAsset, signal?: AbortSignal) => Promise<void>;
   onPreviewDocument?: (document: SceneDocument) => void;
   loadAssets?: (signal?: AbortSignal) => Promise<SceneAsset[]>;
@@ -243,6 +246,11 @@ export const holodeckSchemas = {
   worldPerform: z.strictObject({ tracks: z.array(performanceToolTrackSchema).min(1).max(12) }),
   worldAnimate: z.strictObject({ tracks: z.array(performanceAnimationTrackSchema).min(1).max(12) }),
   worldEditAnimation: z.strictObject({ trackId: identifier, clips: z.array(performanceClipSchema).min(1).max(128) }).refine(value => new Set(value.clips.map(clip => clip.id)).size === value.clips.length, "本批修改的片段ID不能重复"),
+  stagePreview: z.strictObject({
+    frames: z.number().int().min(2).max(12).optional().describe("均匀取几帧，默认9"),
+    times: z.array(z.number().finite().min(0).max(3600)).min(1).max(12).optional().describe("指定成片秒数（如[2,2.5,3]细看一个动作）；给了就不按frames均匀取"),
+    view: z.enum(["camera", "overview"]).optional().describe("camera=当时在拍的机位（默认，没有镜头的时段自动俯瞰）；overview=全部从人群上方俯瞰，看走位"),
+  }),
   worldRehearse: z.strictObject({ trackIds: z.array(identifier).min(1).max(240).optional(), maxSeconds: z.number().finite().min(0.1).max(120).optional() }),
   worldPerformanceRemove: z.strictObject({ ids: z.array(identifier).min(1).max(240) }),
   worldCameras: z.strictObject({
@@ -1025,6 +1033,11 @@ export function createHolodeckDraft(options: DraftOptions) {
       autoCoverageNote = script ? "没有镜头，已按台词自动分镜。" : "没有镜头，已按表演自动一键分镜。";
     } catch { /* 分镜不了（比如没有人）就保留表演，不影响交付 */ }
   }
+  const stagePreview = options.preview ? tool("stagePreview", "看表演效果：在成片时间上取几个时刻，用当时在拍的机位（或俯瞰）各拍一帧真实画面，拼成一张标了秒数和镜号的联系表，并给出每个人当时的位置。stageAct/stageShots排完后用它检查：人在不在画面里、朝向对不对、有没有穿墙穿人、动作和走位是不是用户要的；不对就改了再看。只读，不改场景。", holodeckSchemas.stagePreview, async (params, signal) => {
+    const observation = await options.preview!(clone(validateSnapshot(draft)), params, signal);
+    signal?.throwIfAborted();
+    return { content: observation.content, details: observation.details };
+  }) : undefined;
   const stageShots = tool("stageShots", "摆镜头（首选）：auto一键分镜——who给要拍的人名（两人=对话正反打，3到6人=群戏，一人=围着他拍），script给台词（每行“角色：台词”，按台词切到说话的人，说话的人自动做说话动作），pace节奏快/正常/慢。shots逐个摆镜头，按顺序接在成片后面：{who拍谁, size景别 大全景/全景/中景/近景/特写, angle角度 平视/俯拍/仰拍/顶拍/倾斜, side机位在哪 正面/左侧/右侧/背面/过肩:对手名, move运镜 推/拉/左移/右移/升/降/左摇/右摇/环绕/变焦/跟拍/手持, seconds时长, line台词字幕}。edit按镜号改已有镜头：{shot:3,size:'特写'}、{shot:2,seconds:5}（后面的镜头跟着挪）、{shot:4,remove:true}。format画幅 横屏/竖屏/宽银幕。clear:true先删掉所有旧镜头。机位坐标、焦段、跟拍都自动算，返回现在的镜头表（第N镜）。", holodeckSchemas.stageShots, async ({ auto, shots, edit, format, clear }) => {
     read = true;
     stageShotsUsed = true;
@@ -1301,13 +1314,14 @@ export function createHolodeckDraft(options: DraftOptions) {
     return images.length ? { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...images], details: summary } : summary;
   });
 
-  const tools = lifeOnly ? [stageRead, stageAct, stageShots, worldRead, worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, ...(worldRehearse ? [worldRehearse] : []), ...helpers, batch] : [worldRead, ...(mode === "scene" ? [stageRead, stageAct, stageShots] : []), worldSubmit, worldPropose, worldObserve, worldCheck, ...(mode === "scene" ? [worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, worldLifeConfigure, ...(worldRehearse ? [worldRehearse] : [])] : []), worldImportAsset, ...helpers, batch];
+  const previewTools = stagePreview ? [stagePreview] : [];
+  const tools = lifeOnly ? [stageRead, stageAct, stageShots, ...previewTools, worldRead, worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, ...(worldRehearse ? [worldRehearse] : []), ...helpers, batch] : [worldRead, ...(mode === "scene" ? [stageRead, stageAct, stageShots, ...previewTools] : []), worldSubmit, worldPropose, worldObserve, worldCheck, ...(mode === "scene" ? [worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, worldLifeConfigure, ...(worldRehearse ? [worldRehearse] : [])] : []), worldImportAsset, ...helpers, batch];
   batchTargets = new Map(tools.filter(item => item.name !== "batch").map(item => [item.name, item]));
   // 自带Agent不给分开的提交/观察/核对三步（worldSubmit一次做完），也不给只为兼容旧存档的worldPerform（参数表一万多字，弱模型容易误用）；外部宿主的公开工具仍用完整tools。
   const hiddenFromAgent = new Set(["worldPerform", "worldPropose", "worldObserve", "worldCheck"]);
   return {
     tools,
-    agentTools: options.toolset === "stage" && lifeOnly ? [stageRead, stageAct, stageShots, worldPerformanceRemove] : tools.filter(item => !hiddenFromAgent.has(item.name)),
+    agentTools: options.toolset === "stage" && lifeOnly ? [stageRead, stageAct, stageShots, ...previewTools, worldPerformanceRemove] : tools.filter(item => !hiddenFromAgent.has(item.name)),
     /** 舞台简报（和stageRead同一份）：快速通道直接附在用户消息里，省掉一次往返。 */
     stageBrief: () => describeStage(draft, programRows(), options.stageGeometry?.()),
     baseRevision,
@@ -1357,7 +1371,8 @@ const stageSkillInstruction = (briefAttached: boolean) => `## 演绎和镜头（
    stageAct：actions每条一个动作 {who:"谁", do:"动作词", to:"去哪/对谁（名字或[x,z]）", line:"台词"}；默认一条做完再做下一条，同时发生的那条写with:true；场景里没有的角色先放进cast新建（群演写role:"群演"）。
    动作词：走到 跑到 冲到 蹲行到 飞身到 开到 离开 绕圈 绕圈跑｜交谈｜坐下 起身 站着 蹲下 跪下 倒地 抱臂 看向 停下｜挥手 招手 鞠躬 抱拳 点头 摇头 指向 出拳 举手 捂脸 耸肩 开枪｜拾取 伸手 推 起跳 翻滚 攀爬 吃喝 开箱 干活｜起火 冒烟 爆炸（who写物体名）。“停下”在同一次里接在这个人别的动作后面=停住；单独一条=清掉他原来的全部动作。绕着东西转用“绕圈”（to写绕着什么），不要用一串“跑到”凑。用户要胶囊人就给capsule:true；已在场的角色直接用名字，不另起名字新建。
    stageShots：一键分镜 {auto:{who:["甲","乙"], script:"甲：台词\\n乙：台词"}}（两人正反打、三人以上群戏）；逐个镜头 shots:[{who:"甲", size:"近景", angle:"仰拍", side:"过肩:乙", move:"推", seconds:3}]；改第N镜 edit:[{shot:3,size:"特写"}]、[{shot:5,remove:true}]、[{shot:2,seconds:4}]；format:"竖屏"；clear:true先清空旧镜头。
-3. 看到工具结果后用一两句中文告诉用户做了什么，不贴JSON、ID、坐标。
+3. 工具列表里有stagePreview时，stageAct/stageShots的结果回来后调用一次stagePreview看表演联系表（几个时刻的真实画面）：人出画、被挡住、朝向反了、穿墙穿人、走位或动作和用户说的不一样，就改了再看，一轮最多看3次；要细看某个动作就给times（如[4,4.5,5]），看走位用view:"overview"。用户只是提问或只改镜头参数这种小事时不用看。
+4. 看到工具结果后用一两句中文告诉用户做了什么（看过联系表就顺带说画面里看到了什么、改了什么），不贴JSON、ID、坐标。
 - 工具返回skipped或notes时，按原因改参数再调用一次；没做成的不要说做成了。思考保持简短。
 - 运镜少而准：用户要“戏剧性、紧张”也主要靠景别和切镜节奏（大全景交代→近景、特写给关键动作），环绕、倾斜、手持、变焦一场合计最多用两次；人在跑动时用跟拍或固定机位，关键动作（抢到、开枪、倒地）用稳定的中景、近景，每镜至少1.5秒。用户嫌镜头晕、看不清时去掉这些花样。
 - 用户只是提问时直接回答，不必调用工具。一次只做用户要的，不重做没提到的人和镜头。

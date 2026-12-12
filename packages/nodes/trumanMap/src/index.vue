@@ -598,6 +598,11 @@ function makeWorldDraft(scene: SceneDocument, assets: SceneAsset[], context: Wor
       }
       return { ...observation, details: { viewport: observation.details, frames } };
     },
+    preview: async (value, params, signal) => {
+      const operationSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      await validateLoadedFiles(value, operationSignal);
+      return observer.preview(value, params, operationSignal);
+    },
   }); } catch (error) { observer.dispose(); throw error; }
   return Object.assign(draft, {
     dispose: () => observer.dispose(),
