@@ -1,3 +1,4 @@
+import "./gpu";
 import { setLocaleFallback, t, translateMessage } from "@toonflow/server/i18n";
 import { setRuntimeHost } from "@toonflow/server/platform";
 import { detectLocale, normalizeLocale } from "@toonflow/i18n";
@@ -20,14 +21,6 @@ import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/wind
 import showWindowsNotification from "./windowsNotification";
 import startSubProxy from "./subProxy";
 import registerWindowAppearance from "./windowAppearance";
-
-// ACT: 双显卡笔记本上 WebView2 默认用核显，画布和视频预览会卡；WebView2 在创建时读取这个环境变量，须在打开窗口前设置。
-if (process.platform === "win32") {
-  const browserArguments = process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ?? "";
-  if (!browserArguments.includes("--force_high_performance_gpu")) {
-    process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `${browserArguments} --force_high_performance_gpu`.trim();
-  }
-}
 
 const execFileAsync = promisify(execFile);
 const pendingInstalls: PluginInstallRequest[] = [];
