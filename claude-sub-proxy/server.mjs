@@ -2031,6 +2031,26 @@ function failAgyTurn(session, status, message, type) {
   turn.resolve();
 }
 
+// agy keeps only about the first 190 KB of a prompt and drops the rest as `<truncated N bytes>`, split into blocks or not
+// (seen 2026-12-12: a 118-message transcript, ~860 KB, lost its latest user turn). A transcript past this goes into the
+// system prompt, and the prompt carries only the latest turn.
+const AGY_PROMPT_BYTES = 150 * 1024;
+
+/** A new session's opening: { history } for the system prompt ('' when it fits the prompt), { text, attachments }. */
+function agyOpening(messages) {
+  const whole = buildPrompt(messages);
+  if (messages.length < 2 || Buffer.byteLength(whole.text) <= AGY_PROMPT_BYTES) return { history: '', ...whole };
+  const attachments = [];
+  const last = messages[messages.length - 1];
+  const history = messages.slice(0, -1).map((m) => `【${m.role === 'user' ? 'user' : 'assistant'}】\n${render(m.content, attachments)}`);
+  const latest = render(last.content ?? '', attachments);
+  return {
+    history: `<conversation_history>\n${history.join('\n\n')}\n</conversation_history>`,
+    text: `<latest_${last.role}_turn>\n${latest}\n</latest_${last.role}_turn>`,
+    attachments,
+  };
+}
+
 /** ACP prompt content: the text, and images as they came (a PDF only by name: agy takes no documents). */
 function acpPrompt(text, attachments) {
   const out = [{ type: 'text', text }];
@@ -2040,7 +2060,7 @@ function acpPrompt(text, attachments) {
   return out;
 }
 
-async function openAgySession(key, body, tools, keep, client) {
+async function openAgySession(key, body, tools, keep, client, history = '') {
   const effort = body.thinking?.type === 'disabled' ? 'low' : body.output_config?.effort;
   const session = {
     client, key, keep, tools, acpId: null, mcpKey: randomUUID(), slug: await agySlug(body.model, effort), history: [], results: new Map(), awaiting: new Set(), calls: [],
@@ -2053,7 +2073,7 @@ async function openAgySession(key, body, tools, keep, client) {
     const created = await client.request('session/new', {
       cwd: AGY_WORKDIR,
       mcpServers: tools.length ? [{ type: 'http', name: MCP_NAME, url: `http://127.0.0.1:${PORT}/agy-mcp/${session.mcpKey}`, headers: [] }] : [],
-      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE } } },
+      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE + (history ? `\n\n${history}` : '') } } },
     });
     session.acpId = created.sessionId;
     agySessionsById.set(session.acpId, session);
@@ -2120,6 +2140,7 @@ function finishAgyTurn(session, stopReason, usage) {
   const { msg, res, stream } = turn;
   msg.stop_reason = stopReason;
   if (usage) msg.usage = usage;
+  if (session.contextUsed) msg.usage = { ...msg.usage, input_tokens: session.contextUsed };
   turn.emit('message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: msg.usage });
   turn.emit('message_stop', { type: 'message_stop' });
   session.turn = null;
@@ -2127,7 +2148,7 @@ function finishAgyTurn(session, stopReason, usage) {
   if (msg.content.some((b) => b.type !== 'text' || b.text?.trim())) session.history.push(signature(msg));
   const called = msg.content.filter((b) => b.type === 'tool_use');
   session.awaiting = new Set(called.map((b) => b.id));
-  log(`← agy ${stopReason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s cacheRead=${msg.usage.cache_read_input_tokens ?? 0}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
+  log(`← agy ${stopReason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s context=${session.contextUsed ?? 0}/${session.contextSize ?? '?'}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
   if (stream) res.end();
   else {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -2143,6 +2164,13 @@ function finishAgyTurn(session, stopReason, usage) {
 
 function onAgyUpdate(session, u) {
   const turn = session.turn;
+  // ACP's usage_update: `used` is the context agy holds now, `size` its window (as yonyou-claude-web reads it). This,
+  // not the per-prompt sum, is what the caller compacts by.
+  if (u.sessionUpdate === 'usage_update') {
+    if (typeof u.used === 'number' && u.used > 0) session.contextUsed = u.used;
+    if (typeof u.size === 'number' && u.size > 0) session.contextSize = u.size;
+    return;
+  }
   if (u.sessionUpdate !== 'agent_message_chunk' || u.content?.type !== 'text' || !u.content.text) return;
   if (!turn) { log(`! agy 在没有请求时写了回复，已丢弃：${u.content.text.slice(0, 80)}`); return; }
   if (turn.text == null) {
@@ -2194,7 +2222,7 @@ function onAgyPermission(client, session, rpcId, params) {
 function onAgyDone(session, r) {
   // ACT: agy reports usage once per prompt, summed over every model call it made while the caller ran tools (seen
   // 2026-11-24: 332k for a ~60k context). The caller reads usage as the size of its context and compacted after every
-  // step, so the sum is only logged; the reply carries zeros and the caller estimates the context from the messages.
+  // step, so the sum is only logged; the reply carries usage_update's context instead (finishAgyTurn).
   const u = r?.usage ?? {};
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   if (r?.usage) log(`  ↳ agy 本轮合计用量 input=${u.inputTokens ?? 0} cacheRead=${u.cachedReadTokens ?? 0} cacheWrite=${u.cachedWriteTokens ?? 0} output=${u.outputTokens ?? 0}（不回报给 Toonflow）`);
@@ -2312,8 +2340,9 @@ async function handleAgyMessages(res, body) {
     }
     log(`→ ${body.model} msgs=${messages.length} tools=${tools.length} stream=${stream} ${resumed ? '接回会话' : session ? '续接会话' : '新建会话'}`);
     // Tool-less and non-streaming requests are one-off calls (titles, summaries), not a conversation to keep.
-    const target = session ?? await openAgySession(key, body, tools, stream && tools.length > 0, client);
-    if (!session) log(`  ↳ agy ${target.slug}`);
+    const opening = session ? undefined : agyOpening(messages);
+    const target = session ?? await openAgySession(key, body, tools, stream && tools.length > 0, client, opening.history);
+    if (!session) log(`  ↳ agy ${target.slug}${opening.history ? `（对话记录 ${Math.round(Buffer.byteLength(opening.history) / 1024)} KB，放进系统提示）` : ''}`);
     await new Promise((resolve) => {
       const turn = agyTurn(res, stream, body.model, resolve);
       target.turn = turn;
@@ -2322,10 +2351,7 @@ async function handleAgyMessages(res, body) {
       target.usedAt = Date.now();
       target.history = signatures;
       res.on('close', () => { if (target.turn === turn) { target.turn = null; closeAgySession(target); resolve(); } });
-      if (!session) {
-        const { text, attachments } = buildPrompt(messages);
-        return agyPrompt(target, acpPrompt(text, attachments));
-      }
+      if (!session) return agyPrompt(target, acpPrompt(opening.text, opening.attachments));
       target.awaiting = new Set();
       const attachments = [];
       const extra = next.rest.length ? render(next.rest, attachments) : '';
