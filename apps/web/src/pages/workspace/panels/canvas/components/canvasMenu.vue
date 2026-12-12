@@ -515,7 +515,8 @@ async function listCanvasEntries(directory: string, path = "", recursive = false
   for (let index = 0; index < entries.length; index++) {
     checkCanvasDirectory(directory, signal);
     const entry = entries[index]!;
-    if (entry.type !== "directory" || ["assets", ".agent"].includes(entry.name.toLowerCase())) continue;
+    // 隐藏目录（.agent、共享同步状态 .toonflowShare、剪辑缓存 .toonflowVideo）不是画布文件夹。
+    if (entry.type !== "directory" || entry.name.startsWith(".") || entry.name.toLowerCase() === "assets") continue;
     const folder: CanvasEntry = { ...entry };
     folders.push(folder);
     if (recursive) {

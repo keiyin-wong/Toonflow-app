@@ -64,6 +64,13 @@ const kindOf = (doc: unknown): DocKind | undefined => {
 };
 
 const same = (a: string, b: string) => a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase();
+const hidden = (path: string) => path.replaceAll("\\", "/").split("/").some(part => part.startsWith("."));
+
+// 本机同步过的文档路径存在项目的隐藏目录里（不同步）。重新连上时，服务器已没有、本机同步过的文档是别人在本机没开项目时
+// 删掉或移走的，挪进 removed 留底，不再当成离线新建的加回共享。
+const stateFolder = ".toonflowShare";
+const knownDocsFile = `${stateFolder}/docs.json`;
+const removedFolder = `${stateFolder}/removed`;
 
 export class ShareSession {
   /** removed：服务器上已没有这个项目（被删除），不再重连。 */
@@ -97,6 +104,9 @@ export class ShareSession {
   private stopWatching: () => void;
   private closed = false;
   private files: ReturnType<typeof useWorkspaceFiles>;
+  private knownDocs: Promise<Set<string>>;
+  private knownText = "";
+  private knownTimer?: ReturnType<typeof setTimeout>;
 
   constructor(readonly directory: string, readonly marker: ShareMarker) {
     const settings = shareSettings();
@@ -104,7 +114,8 @@ export class ShareSession {
     this.color = colorOf(this.name);
     this.files = useWorkspaceFiles(directory);
     this.projectName.value = marker.name;
-    this.stopWatching = onWorkspaceChange(change => this.localChange(change));
+    this.knownDocs = this.loadKnownDocs();
+    this.stopWatching = onWorkspaceChange(change => { this.localChange(change); this.rememberDocs(); });
     window.addEventListener("pagehide", this.leaveOnUnload);
     void this.connect();
   }
@@ -137,8 +148,14 @@ export class ShareSession {
       for (const [path, ops] of pending) if (ops.size) this.send(path, [...ops].map(([k, { v }]) => ({ k, v })));
       this.status.value = "online";
       for (const path of this.docs.keys()) this.refresh(path);
-      for (const [key, adapter] of this.adapters) if (!this.docs.has(key) && adapter.snapshot) this.local(key, this.adapterKinds.get(key)!, adapter.snapshot());
-      await this.adoptLocalDocs();
+      const known = await this.knownDocs;
+      for (const [key, adapter] of this.adapters) {
+        if (this.docs.has(key)) continue;
+        if (known.has(key.toLowerCase())) void this.discard(key);
+        else if (adapter.snapshot) this.local(key, this.adapterKinds.get(key)!, adapter.snapshot());
+      }
+      await this.adoptLocalDocs(known);
+      this.rememberDocs();
       this.error.value = "";
       this.sendPresence();
       clearInterval(this.heartbeat);
@@ -165,7 +182,7 @@ export class ShareSession {
     };
     events.onmessage = message => {
       if (this.events !== events) return;
-      try { this.handle(JSON.parse(message.data) as ShareEvent); } catch (error) { console.error("共享事件处理失败", error); }
+      try { this.handle(JSON.parse(message.data) as ShareEvent); this.rememberDocs(); } catch (error) { console.error("共享事件处理失败", error); }
     };
     events.onerror = () => {
       if (this.events !== events || this.status.value === "removed") return;
@@ -213,6 +230,7 @@ export class ShareSession {
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.presenceTimer);
     clearTimeout(this.pushTimer);
+    if (this.knownTimer) { clearTimeout(this.knownTimer); void this.writeKnownDocs(this.knownText); }
     clearInterval(this.heartbeat);
     clearInterval(this.syncTimer);
     clearInterval(this.idleTimer);
@@ -359,14 +377,51 @@ export class ShareSession {
     window.dispatchEvent(new CustomEvent<ShareDocsChange>("toonflow:share-docs-changed", { detail: { directory: this.directory, ...change } }));
   }
 
-  /** 连接后把本地有、服务器没有的文档（离线前新建的画布、剪辑工程）加入共享。 */
-  private async adoptLocalDocs() {
+  /** 连接后把本地有、服务器没有的文档（离线前新建的画布、剪辑工程）加入共享；本机同步过的说明已被别人删掉或移走，挪走留底。 */
+  private async adoptLocalDocs(known: Set<string>) {
     for (const path of await listDocuments(this.files)) {
       if (this.docs.has(this.docKey(path)) || this.adapters.has(this.docKey(path))) continue;
+      if (known.has(path.toLowerCase())) { await this.discard(path); continue; }
       const doc = await this.files.readJson<Record<string, unknown>>(path).catch(() => null);
       const kind = kindOf(doc);
       if (doc && kind) this.local(path, kind, doc);
     }
+  }
+
+  private async loadKnownDocs() {
+    const saved = await this.files.readJson<{ projectId?: unknown; docs?: unknown }>(knownDocsFile).catch(() => null);
+    // 重新共享成了另一个服务器项目时，旧记录作废。
+    if (saved?.projectId !== this.marker.id || !Array.isArray(saved.docs)) return new Set<string>();
+    return new Set(saved.docs.filter((path): path is string => typeof path === "string").map(path => path.toLowerCase()));
+  }
+
+  /** 记下服务器确认过内容的文档；自己新建、还没回传确认的不算，免得发送失败时下次连上被当成别人删掉的。 */
+  private rememberDocs() {
+    if (!this.online) return;
+    const docs = [...this.docs].filter(([, state]) => state.confirmed.size).map(([path]) => path).sort();
+    const text = JSON.stringify({ projectId: this.marker.id, docs });
+    if (text === this.knownText) return;
+    this.knownText = text;
+    this.knownDocs = Promise.resolve(new Set(docs.map(path => path.toLowerCase())));
+    clearTimeout(this.knownTimer);
+    this.knownTimer = setTimeout(() => void this.writeKnownDocs(text), 500);
+  }
+
+  private async writeKnownDocs(text: string) {
+    this.knownTimer = undefined;
+    await this.files.mkdir(stateFolder).catch(() => {});
+    await this.files.write(knownDocsFile, `${text}\n`).catch(error => console.error("共享文档记录写入失败", error));
+  }
+
+  /** 别人在本机没开项目时删掉或移走的文档：挪进 .toonflowShare/removed，不删除；加 .removed 后缀，画布列表不再把它当画布，找回时去掉后缀挪回项目。 */
+  private async discard(path: string) {
+    const kind = this.adapterKinds.get(path);
+    this.adapters.get(path)?.removed?.();
+    await this.files.mkdir(stateFolder).catch(() => {});
+    await this.files.mkdir(removedFolder).catch(() => {});
+    const target = `${removedFolder}/${Date.now()}-${path.replaceAll("/", "~")}.removed`;
+    await this.files.rename(path, target).catch(error => console.error("共享文档留底失败", path, error));
+    this.announce({ removed: path, kind });
   }
 
   private localChange(change: WorkspaceChange) {
@@ -397,7 +452,7 @@ export class ShareSession {
         const adapter = this.adapters.get(key);
         if (adapter) { this.adapters.delete(key); this.adapters.set(target, adapter); }
         if (this.online) void this.host("docs/rename", { token: this.token, from: key, to: target }).catch(() => {});
-      } else {
+      } else if (!hidden(change.target)) {
         this.pushQueue.add(change.target.replaceAll("\\", "/"));
         this.flushPushes();
       }
