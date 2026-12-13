@@ -692,6 +692,9 @@ ${upstreamText.value}` : `
 
 （本节点没有连上游剧本。用户要按剧本、某场戏或某个角色的台词来做时，先用 readStory 到画布文本节点和项目剧本文件里找，不要让用户复制粘贴。）`}`;
   agentRunning = true;
+  // 共享项目：Agent 干活时场景文件一直不动，编辑锁 5 分钟闲置就被放开、编辑器转只读，交付的结果存不下来，关编辑器还会换回旧版。
+  // 干活期间另占一个不按闲置放开的锁；结束时重新占编辑锁，闲置从现在算，留时间给交付后的保存。
+  const releaseAgentClaim = editLock && !readOnly.value ? nodeLock.claim({ label: "白模场景", kind: "agent", idle: false }) : undefined;
   clearPublicDraft();
   const signal = AbortSignal.any([input.signal, controller.signal]);
   let draft: ReturnType<typeof makeWorldDraft> | undefined;
@@ -748,7 +751,14 @@ ${upstreamText.value}` : `
       throw new Error(`${message}\n${recoveryPath ? `未采用的生成草稿已保留：${recoveryPath}` : `生成草稿备份失败：${recoveryError}`}`, { cause: error });
     }
     throw error;
-  } finally { draft?.dispose(); agentRunning = false; }
+  } finally {
+    draft?.dispose();
+    agentRunning = false;
+    if (releaseAgentClaim) {
+      if (editing.value && !readOnly.value) claimLock();
+      releaseAgentClaim();
+    }
+  }
 }
 
 async function getPublicDraft(signal: AbortSignal, anchor?: SceneAnchor) {
@@ -1037,6 +1047,9 @@ async function importModel(file: File, signal: AbortSignal): Promise<SceneAsset>
 async function saveAi() {
   if (sceneSave) await sceneSave;
   controller.signal.throwIfAborted();
+  // 闲置被放开转了只读、也没有别人在编辑：Agent 交付的结果照样存，重新占锁再存。别人在编辑时如实报存不了，不假装已保存。
+  if (readOnly.value && idleReleased.value && !lockHolder.value) { claimLock(); readOnly.value = false; }
+  if (readOnly.value) return false;
   return saveScene();
 }
 function saveScene(): Promise<boolean> {
