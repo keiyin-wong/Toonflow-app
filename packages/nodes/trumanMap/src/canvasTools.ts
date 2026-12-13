@@ -15,7 +15,14 @@ function summarize(value: unknown, depth = 0): unknown {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !skipKeys.has(key)).map(([key, item]) => [key, summarize(item, depth + 1)]));
 }
 
-export function createCanvasTools(flow: Flow, selfId: string): NodeAiTool[] {
+/** 节点数据里指向工作区文本文件的路径（分镜表、剧本等存成 content.md 的节点）。 */
+function textPaths(value: unknown, found = new Set<string>(), depth = 0): Set<string> {
+  if (typeof value === "string") { if (!/[\n\r]/.test(value) && value.length < 400 && /\.(md|txt|csv|json)$/i.test(value)) found.add(value); }
+  else if (value && typeof value === "object" && depth < 6) for (const [key, item] of Object.entries(value)) if (!skipKeys.has(key)) textPaths(item, found, depth + 1);
+  return found;
+}
+
+export function createCanvasTools(flow: Flow, selfId: string, readText?: (path: string) => Promise<string>): NodeAiTool[] {
   const context = useNodeToolsContext(flow);
   const label = (node: { id: string; type?: string; data?: Record<string, unknown> }) => String(node.data?.label ?? node.type ?? node.id);
   const target = (id: unknown) => {
@@ -41,12 +48,22 @@ export function createCanvasTools(flow: Flow, selfId: string): NodeAiTool[] {
     },
     {
       name: "canvasRead",
-      description: "读取画布上一个节点的数据（提示词、模型配置、生成结果的工作区相对路径等）。看图片时把结果里的图片路径交给 read 工具。",
+      description: "读取画布上一个节点的数据（提示词、模型配置、生成结果的工作区相对路径等）。节点内容存在文本文件里（如分镜表、剧本的 content.md）时，正文一并放在 files 里返回。看图片时把结果里的图片路径交给 read 工具。",
       parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
-      execute(args) {
+      async execute(args) {
         const node = target(args.id);
+        let budget = 40000;
+        const files: Record<string, string> = {};
+        for (const path of readText ? [...textPaths(node.data)].slice(0, 4) : []) {
+          if (budget <= 0) break;
+          const content = await readText!(path).catch(() => undefined);
+          if (content === undefined) continue;
+          files[path] = content.length > budget ? `${content.slice(0, budget)}…（共 ${content.length} 字，已截断）` : content;
+          budget -= content.length;
+        }
         const text = JSON.stringify({ id: node.id, type: node.type, label: label(node), data: summarize(node.data) });
-        return text.length > 20000 ? `${text.slice(0, 20000)}…（已截断）` : text;
+        const data = text.length > 20000 ? `${text.slice(0, 20000)}…（已截断）` : text;
+        return Object.keys(files).length ? JSON.stringify({ node: data, files }) : data;
       },
     },
     {
