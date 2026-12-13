@@ -728,16 +728,26 @@ export function createMedia(directory: string) {
     for (const [index, time] of times.entries()) {
       signal?.throwIfAborted();
       const output = `${folder}/peek-${index}.jpg`;
+      // 单帧正常一两秒内出图；ffmpeg 超过 60 秒视为卡死，停掉它并报错，免得 Agent 一直等。
+      const render = async (command: BrowserFfmpegCommand) => {
+        const limit = AbortSignal.timeout(60_000);
+        try {
+          await run(command, output, signal ? AbortSignal.any([signal, limit]) : limit);
+        } catch (error) {
+          if (limit.aborted && !signal?.aborted) throw new Error(`第 ${time} 秒的画面渲染超过 60 秒未完成，已停止`);
+          throw error;
+        }
+      };
       if (path) {
         const command = factory(path).noAudio().frames(1).videoFilters(scale).outputOptions(["-q:v", "4"]);
         if (mediaKind(path) === "video") command.seekInput(Math.max(0, time));
-        await run(command, output, signal);
+        await render(command);
       } else {
         // 渲染时直接缩小并输出 JPEG。
         await queueRender(async () => {
           await ensureNested(doc, signal);
           const { command } = await prepare(doc, { frameAt: time, scale: Math.min(1, width / doc.width) }, signal);
-          await run(command.outputOptions(["-q:v", "4"]), output, signal);
+          await render(command.outputOptions(["-q:v", "4"]));
         });
       }
       const bytes = new Uint8Array(await files.read(output));

@@ -178,6 +178,14 @@ export interface PlanOptions extends VideoExportOptions { frameAt?: number }
  * 单帧只渲染 `frameAt` 前后的一小段 [start, end)（时间线秒，起点对齐帧格），各输入直接跳到这段，
  * 不必从 0 秒合成到该帧；`at` 为实际取帧的时间。
  */
+/**
+ * 循环静态图片的输入选项。ffmpeg 对 PNG 等默认用 *_pipe 读法，配 `-loop 1` 时在 Google Drive 盘上会无限读下去（内存一直涨、不出帧），
+ * 所以常见格式强制用 image2，并关掉文件名的序列模式；GIF、AVIF 等仍交给 ffmpeg 自己识别。
+ */
+function loopStill(path: string) {
+  return /\.(png|jpe?g|bmp|webp)$/i.test(path) ? ["-f", "image2", "-pattern_type", "none", "-loop", "1"] : ["-loop", "1"];
+}
+
 export function frameWindow(doc: VideoDoc, frameAt: number) {
   const total = Math.max(docLength(doc), 1 / doc.fps);
   const at = Math.max(0, Math.min(frameAt, total - 1 / doc.fps));
@@ -256,7 +264,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
     ? `color=c=${colour}:s=${w}x${h}:r=${fps}:d=${n(peek.end - peek.start)},setpts=PTS+${n(from)}/TB,format=${pixelFormat}`
     : `color=c=${colour}:s=${w}x${h}:r=${fps}:d=${n(total)},format=${pixelFormat}`;
   /** 静态图片输入：单帧时只取窗口长度，再移到窗口起点。 */
-  const stillInput = (path: string, start: number) => addInput(path, ["-loop", "1", "-framerate", String(fps), "-t", n(peek ? peek.end - start : total)]);
+  const stillInput = (path: string, start: number) => addInput(path, [...loopStill(path), "-framerate", String(fps), "-t", n(peek ? peek.end - start : total)]);
   const stillShift = (start: number) => (peek ? `setpts=PTS+${n(start)}/TB,` : "");
   const inputs: PlanInput[] = [];
   const graph: string[] = pictures ? [`${solid(doc.background, W, H, "yuv420p")}[base]`] : [];
@@ -284,7 +292,7 @@ export function exportPlan(doc: VideoDoc, hasAudio: (clip: VideoClip) => boolean
 
   /** 片段的输入，跳过片段开头 `skip` 秒（时间线秒，单帧时跳到窗口起点）。 */
   const clipInput = (clip: VideoClip, skip = 0) => clip.kind === "image"
-    ? addInput(clip.src, ["-loop", "1", "-framerate", String(fps), "-t", n(clipLength(clip) - skip)])
+    ? addInput(clip.src, [...loopStill(clip.src), "-framerate", String(fps), "-t", n(clipLength(clip) - skip)])
     : addInput(clip.src, ["-ss", n(seekOf(clip, skip)), "-t", n(clip.out - seekOf(clip, skip))]);
   /** 视频输入跳转到的源文件秒（按写进命令的精度）。 */
   const seekOf = (clip: VideoClip, skip: number) => Number(n(clip.in + skip * (clip.speed ?? 1)));
