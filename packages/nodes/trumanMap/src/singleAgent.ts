@@ -222,7 +222,23 @@ export async function runHolodeckAgent(input: {
     const record = args && typeof args === "object" ? args as Record<string, unknown> : {};
     const count = name === "batch" ? (Array.isArray(record.calls) ? record.calls.length : 0) : Math.max(Array.isArray(record.ids) ? record.ids.length : 0, Array.isArray(record.items) ? record.items.length : 0);
     const label = labels[name] || name;
-    return count > 1 ? `${label}（${count} ${name === "batch" ? "个操作" : "件"}）` : label;
+    const gist = stageGist(name, record);
+    return gist ? `${label}：${gist}` : count > 1 ? `${label}（${count} ${name === "batch" ? "个操作" : "件"}）` : label;
+  }
+  // 导演工具在步骤标题上写出这一步具体做了什么（谁、什么动作、哪几镜），不用展开看参数。
+  function stageGist(name: string, record: Record<string, unknown>) {
+    const text = (value: unknown) => typeof value === "string" ? value.trim() : Array.isArray(value) ? `[${value.map(Number).map(item => Math.round(item * 10) / 10).join(",")}]` : "";
+    const list = (items: string[]) => items.length > 4 ? `${items.slice(0, 4).join("，")} 等 ${items.length} 条` : items.join("，");
+    const entries = (value: unknown) => Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
+    if (name === "stageAct") return list(entries(record.actions).map(item => [text(item.who), text(item.do ?? item.action), text(item.to ?? item.target)].filter(Boolean).join(" ")));
+    if (name === "stageShots") {
+      const shots = entries(record.shots).map(item => [text(item.who) || "全景", text(item.size), text(item.angle), text(item.side), typeof item.seconds === "number" ? `${item.seconds}s` : ""].filter(Boolean).join(" "));
+      const edits = entries(record.edit).map(item => `第${item.shot}镜${item.remove === true ? "删掉" : `改${[text(item.size), text(item.angle), text(item.move), typeof item.seconds === "number" ? `${item.seconds}s` : ""].filter(Boolean).join(" ")}`}`);
+      const auto = record.auto && typeof record.auto === "object" ? "一键分镜" : "";
+      return list([...(record.clear === true ? ["清空旧镜头"] : []), ...(auto ? [auto] : []), ...shots, ...edits]);
+    }
+    if (name === "stagePreview") return Array.isArray(record.times) ? `看第 ${record.times.join("、")} 秒${record.view === "overview" ? "（俯瞰）" : ""}` : record.view === "overview" ? "俯瞰走位" : "";
+    return "";
   }
   function publishImages(id: string, label: string, result: unknown) {
     if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) return;

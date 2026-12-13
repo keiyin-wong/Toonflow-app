@@ -3,7 +3,7 @@
     <summary class="toolHeader" :data-status="tool.status">
       <icon-chevron-right class="toolChevron" :size="14" aria-hidden="true" />
       <icon-tool :size="14" aria-hidden="true" />
-      <span class="toolName" :title="tool.name">{{ tool.label || tool.name || "工具调用" }}</span>
+      <span class="toolName" :title="tool.label || tool.name">{{ tool.label || tool.name || "工具调用" }}</span>
       <span class="toolState">{{ agentToolStatusLabels[tool.status] }}</span>
     </summary>
     <div v-if="!collapsed" class="toolDetails">
@@ -78,7 +78,7 @@ function syncOpen(event: Event) {
     user-select: none;
 
     .toolChevron { flex-shrink: 0; transition: transform 120ms ease; }
-    .toolName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .toolName { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
     .toolState { flex-shrink: 0; }
     &[data-status="error"] .toolState { color: var(--el-color-danger); }
     &[data-status="interrupted"] .toolState { color: var(--el-color-warning); }

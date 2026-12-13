@@ -49,6 +49,28 @@ export function parsePace(value?: number | string) {
 }
 
 /** 某人在成片某一刻大概站在哪、朝哪（按轨道片段估算，不跑导航）。 */
+export type StagePosture = "stand" | "sit" | "kneel" | "crouch" | "lie";
+/** 这一刻的姿势：按最近一段已开始的人物 pose 片段名（导演工具写的动作名）判断；挥手、看着这类不改姿势的动作沿用之前的。 */
+export function stagePostureAt(document: SceneDocument, objectId: string, time: number): StagePosture {
+  const object = document.objects.find(item => item.id === objectId);
+  if (!object) return "stand";
+  let posture: StagePosture = object.asset.shape === "seatedPerson" ? "sit" : object.asset.shape === "kneelingPerson" ? "kneel" : "stand";
+  const track = getPerformanceTracks(document.life, document.objects, document.objectGroups).find(item => item.objectId === objectId && item.enabled !== false);
+  if (!track) return posture;
+  for (const clip of getPerformanceClips(track, object).filter(clip => clip.enabled !== false).sort((a, b) => a.start - b.start)) {
+    if (clip.start > time) break;
+    if (clip.kind === "move") { posture = "stand"; continue; }
+    if (clip.kind !== "pose") continue;
+    const name = clip.name ?? "";
+    if (/起身|站/.test(name)) posture = "stand";
+    else if (/倒地|倒下|躺|晕倒|昏倒|死去|中枪/.test(name)) posture = "lie";
+    else if (/跪/.test(name)) posture = "kneel";
+    else if (/坐/.test(name)) posture = "sit";
+    else if (/蹲/.test(name)) posture = "crouch";
+  }
+  return posture;
+}
+
 export function stagePoseAt(document: SceneDocument, objectId: string, time: number): { at: P; y: number; facing: P; moving: boolean } | undefined {
   const object = document.objects.find(item => item.id === objectId);
   if (!object) return undefined;
@@ -352,8 +374,15 @@ export function planExplicitShots(document: SceneDocument, shots: readonly Stage
     if (!subject) take = { frame: { position: { ...options.view.position }, target: { ...options.view.target }, focalLength: options.view.focalLength } };
     else {
       const pose = stagePoseAt(document, subject.id, start)!;
-      const height = (footprintOf(subject.asset)?.height ?? 1.75) * subject.scale.y;
-      const aim = { x: pose.at.x, y: pose.y + height * aimHeight[size], z: pose.at.z };
+      const standing = (footprintOf(subject.asset)?.height ?? 1.75) * subject.scale.y;
+      // 坐、跪、蹲、倒地的人按这一刻的姿势对准：按站着的头高拍，特写近景只拍到人头上方的空气。
+      const posture = isStageActor(subject) ? stagePostureAt(document, subject.id, start) : "stand";
+      const height = posture === "sit" || posture === "kneel" ? standing * 0.72 : posture === "crouch" ? standing * 0.6 : standing;
+      // 倒地：骨骼人物往后倒（头在原来面朝方向的反面），胶囊人往前扑；近的景别对准头，远的对准身体中段，离地面一点高。
+      const front = footprintOf(subject.asset)?.front ?? { x: 0, z: 1 };
+      const headReach = posture !== "lie" ? 0 : (subject.asset.shape === "riggedPerson" ? -0.75 : 0.85) * subject.scale.y * (size === "closeUp" || size === "close" ? 1 : 0.5);
+      const aimRise = posture === "lie" ? (size === "extremeWide" || size === "wide" ? 0.3 : 0.2) : height * aimHeight[size];
+      const aim = { x: pose.at.x + pose.facing.x * headReach, y: pose.y + aimRise, z: pose.at.z + pose.facing.z * headReach };
       const yaw = yawOf(pose.facing);
       const side = input.side ?? "";
       let position: { x: number; y: number; z: number } | undefined;
@@ -373,9 +402,10 @@ export function planExplicitShots(document: SceneDocument, shots: readonly Stage
         } else notes.push(`${tag}：没有可以过肩的对手，改成正面`);
       }
       if (!position) {
-        const offset = /背|后/.test(side) ? 180 : /左/.test(side) ? 90 : /右/.test(side) ? -90 : /侧/.test(side) ? 90 : 20;
+        // 躺着的人默认从侧面、稍高一点往下拍（从脚那头平拍只看到鞋底和身子）。
+        const offset = /背|后/.test(side) ? 180 : /左/.test(side) ? 90 : /右/.test(side) ? -90 : /侧/.test(side) ? 90 : posture === "lie" ? 90 : 20;
         const dir = dirOf(yaw + offset);
-        const lift = size === "extremeWide" ? 4 : size === "wide" ? 1 : size === "medium" ? 0.25 : 0.05;
+        const lift = posture === "lie" && size !== "extremeWide" ? sizeDistance[size] * 0.45 : size === "extremeWide" ? 4 : size === "wide" ? 1 : size === "medium" ? 0.25 : 0.05;
         position = { x: aim.x + dir.x * sizeDistance[size], y: aim.y + lift, z: aim.z + dir.z * sizeDistance[size] };
         key = `${subject.id}|${offset}|${size}`;
       }
@@ -391,7 +421,7 @@ export function planExplicitShots(document: SceneDocument, shots: readonly Stage
       position = clearCameraPosition(sight, aim, position, /肩/.test(side) ? [0] : /[左右背后侧]/.test(side) ? [0, 20, -20] : [0, 25, -25, 50, -50, 80, -80]);
       take = applyTakeSize({ frame: { position: { x: r2(position.x), y: r2(Math.max(0.3, position.y)), z: r2(position.z) }, target: { x: r2(aim.x), y: r2(aim.y), z: r2(aim.z) }, focalLength: 35 } }, size, height);
       const moving = stagePoseAt(document, subject.id, (start + end) / 2)?.moving || stagePoseAt(document, subject.id, start)?.moving;
-      track = { objectId: subject.id, point: { x: 0, y: r2(height * aimHeight[size]), z: 0 }, mode: moving ? "follow" : "aim", smooth: 0.5 };
+      track = { objectId: subject.id, point: { x: r2(front.x * headReach / subject.scale.y), y: r2(aimRise), z: r2(front.z * headReach / subject.scale.y) }, mode: moving ? "follow" : "aim", smooth: 0.5 };
     }
     const angle = parseShotAngle(input.angle);
     if (input.angle && !angle) notes.push(`${tag}：不认识角度“${input.angle}”（平视、俯拍、仰拍、顶拍、倾斜）`);
