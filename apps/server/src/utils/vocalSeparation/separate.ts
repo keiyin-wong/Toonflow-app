@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join, relative } from "node:path";
 import { check, defaultDirectory } from "./index";
@@ -102,6 +102,20 @@ function python(job: Job, executable: string, args: string[], cwd: string) {
   });
 }
 
+// 临时文件夹在系统盘，工作区可能在别的盘（G 盘、网盘同步目录）：跨盘不能直接改名，先复制成 .part 再改名。
+async function move(source: string, target: string) {
+  try { await rename(source, target); return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error; }
+  const part = `${target}.part`;
+  try {
+    await copyFile(source, part);
+    await rename(part, target);
+  } catch (error) {
+    await rm(part, { force: true });
+    throw error;
+  }
+  await rm(source, { force: true });
+}
+
 async function separate(job: Job, input: SeparateInput) {
   const root = [input.root, defaultDirectory].flatMap(item => (item ? [check(item)] : [])).find(item => item.ready)?.directory;
   if (!root) throw Object.assign(new Error("还没有安装人声分离：请到 设置 → 插件市场 → 人声分离 一键安装"), { code: "SEPARATION_REQUIRED", status: 424 });
@@ -127,8 +141,8 @@ async function separate(job: Job, input: SeparateInput) {
       await writeFile(join(scratch, "separate.py"), script);
       await python(job, join(root, ".venv", "Scripts", "python.exe"), ["-u", join(scratch, "separate.py"), root, input.file, scratch], root);
       await mkdir(folder, { recursive: true });
-      await rename(join(scratch, "voice.wav"), voice);
-      await rename(join(scratch, "music.wav"), music);
+      await move(join(scratch, "voice.wav"), voice);
+      await move(join(scratch, "music.wav"), music);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
