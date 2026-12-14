@@ -11,8 +11,9 @@
 | 已确认首帧/首尾帧，要求连续镜头 | 下文 Visual/Motion/Camera/Audio/Narrative | 一个已确认连续动作单元；本流程首帧路线默认每镜一单元 |
 | 其他实际可用的多参模式 | 下文 References/Instruction | 一个确认片段；真实分镜图可有可无 |
 | MiniMax H3，按真实输入为无参考 / 首帧 / 首尾帧 / 尾帧 / 参考素材 | 下文 MiniMax H3 官方格式（T2VA / I2VA / FL2VA / L2VA / Ref2VA） | 一个确认片段或镜头，4–15 秒 |
+| HappyWan / HappyWan Prime（即梦），文生 / 首尾帧 / 多参 | 下文 HappyWan 中文四段式 | 一个确认片段，包含原有全部子镜头 |
 
-这张表是内容模板选择，不是模型兼容性白名单。先查模型支持的媒体类型/数量、模式、时长、分辨率、声音与当前节点配置。未指定模型先确认，不因出现“短剧”就选 Seedance；2.5 或其他版本不能冒称已被 v1.1.8 模板验证；H3 模板按 MiniMax 官方指南，同样不是 v1.1.8 原有。
+这张表是内容模板选择，不是模型兼容性白名单。先查模型支持的媒体类型/数量、模式、时长、分辨率、声音与当前节点配置。未指定模型先确认，不因出现“短剧”就选 Seedance；2.5 或其他版本不能冒称已被 v1.1.8 模板验证；H3、HappyWan 模板分别按各自官方指南，同样不是 v1.1.8 原有。
 
 旧 generateVideoPrompt 路由实际优先级为：数据库已绑定且可读的自定义模型提示词 → 模型名包含 wan 和 2.6 → 名称匹配 Seedance 2.0/2-0 → 首尾帧相关 mode → 字符串数组形式的多参 mode → 通用提示词配置备选。Wan 分支注释写“首尾帧”，实际加载文件和正文都是单图首帧，不能据注释要求尾帧。这些是旧路由事实，当前不访问旧数据库或拼旧 mode 字符串；用户明确选择的模板与当前 schema 优先。
 
@@ -193,6 +194,59 @@ T2VA 没有首行指令；I2VA / FL2VA / L2VA 首行指令照 h3PromptBase.md 2.
 - **FOYEGE 表演因果（默认优先参考 [对白暗流编排](foyegeDialogueFlow.md)）**：人物表演写成「有依据的目标/原因 → 触发词或事件 → 可见动作/声音 → 对方反应或状态变化」，落在对应 `[Shot N]` 里，不另起字段；身份 → `subject_definitions`，任务 → `summary`，保留 → `retention_analysis`，表演与切点 → description，环境与同期声 → `overall_soundscape`。镜内反应用触发词或 `about N seconds in`，不为反应额外切镜；停顿只放在心理上难说的词或阻碍处，听者可在某个词上开始反应，不每句统一加停顿；人物默认常速。无依据的动机不补，纯环境不硬套。
 - **中文对照（2026-11-17 用户加入）**：定稿后另写逐字段对应的中文翻译（字段名、`[Shot N]`、切镜时间、`{{ref N}}`、`<Subject N>` 原样保留，台词原句不改），放进生成节点旁标签为「<单元名> 中文对照」的文本节点（见 [画布执行](../canvasOperations.md)）。只供审阅，不写进 `prompt`，**不连接生成节点**；用户改中文时先同步英文正文再重写对照。
 
+## HappyWan 中文四段式（2026-12-15 用户加入）
+
+非 v1.1.8 原有。只在本次确认采用 HappyWan / HappyWan Prime 时使用。写之前**完整读取 [happywanPe.md](happywanPe.md)**（官方 happywan-pe Skill 原文），四段式字段、素材绑定、镜头、表演、声音与时间、排除项和交付前检查都照它；本节只写宿主映射、与本流程的衔接，以及官方 [Prompt 指南](https://platform.qianwenai.com/docs/developer-guides/accuracy-tuning/happywan-prompt-guide) 中 Skill 没写的补充。
+
+### 选模式
+
+| 本单元真实输入 | 节点模式 | 写法 |
+|---|---|---|
+| 无参考媒体 | 文生 | 省去【参考素材绑定】；单镜简单内容可用基础公式“主体 + 场景 + 动作或事件” |
+| 首帧 / 首尾帧 | 首尾帧 | 首句“以 {{ref 1}} 为首帧（以 {{ref 2}} 收尾）”，写清中间动作；官方 API 首尾帧不能与参考图/视频/音频混用，身份只靠首帧与文字 |
+| 资产图、参考视频、参考音频 | 多参 | 完整四段式 |
+
+### 模板
+
+~~~text
+【概要】
+[一句话：视频类型、主要事件和整体氛围；不写秒数和画幅]
+
+【参考素材绑定】
+{{ref 1}} 提供[角色A]的面容和发型，[服装按成片设定 / 沿用图中服装]。
+{{ref 2}}、{{ref 3}} 是[角色A]三视图的不同视角，指向同一个人。
+{{ref 4}} 提供[场景名]的[门、桌等]布局，适用全片，成片不出现图里的人物。
+[有真实分镜图时] 镜头一的构图参考 {{ref 5}}。
+[有真实音频时] [角色A]的音色参考 {{ref 6}}，按分镜中的台词生成对白。
+
+【整体设定】
+[场景与环境：地点、时间、天气、布局，人物相对门/桌等固定物的位置]
+[主体：每个角色的固定外观、道具归属、彼此关系；跨镜沿用的声线]
+[美学：已确认视觉风格放在前面，加一两项可见的光线、色彩、材质特征]
+[全局控制：全片拍法；必须一致的外观、道具与布局；无配乐、无对白字幕，保留[具体环境声]]
+
+【分镜设计】
+镜头一（0–4 秒）。[拍摄位置] + [画面事件：起始状态 → 触发 → 谁对谁做什么 → 结果] + [拍摄方式：景别带对象、起幅 → 运镜 → 落幅]。[说话人、情绪与语速]说「原台词」。[本镜的音效或环境声]
+镜头二（4–9.5 秒）。[换镜方式写在本镜开头，如“在她收回手时切到近景”]……
+~~~
+
+### 宿主与本流程的衔接
+
+- **编号**：官方写 `@图片1` / `@视频1` / `@音频1`，本宿主一律写 `{{ref N}}`，Dreamina 供应商在发送前换成即梦素材标记；编号按真实输入顺序回读填写（共用约束 3、4），不手写 `@图片N`。
+- **时长与画幅**：正文不写成片总时长和画幅（Skill 第一节），放在节点 duration / ratio；镜头区间照写。模型单次可到 45 秒，本流程单元上限仍为 15 秒（共用约束 9），不合并已确认片段。
+- **台词时长**：按 Skill 估算，中文主要对白约 4.5 字/秒，普通短促的次要对白约 6 字/秒；官方指南的“中文 10 字/秒、英文 5 词/秒”只是过密筛查上限。说不完时回分镜确认延长或拆分，不删台词、不压语速。
+- **表演（以 FOYEGE 为准，2026-12-15 用户确认）**：人物表演完整按共用约束 6 与 [对白暗流编排](foyegeDialogueFlow.md) 写，落在对应镜头的画面事件里：有依据的目标/原因 → 触发 → 可见动作/声音 → 对方反应或状态变化；活人底色四项（手上有事做、要紧处停住、听者反应、眼睛是活的）每个看得见的角色照写，不因官方 Skill/指南“只选一两处反应”而删减或压缩。Skill 的文戏写法只用作措辞参考（情绪与外在幅度分开写、程度词落在具体部位）。
+- **排除项**：默认“无配乐、无对白字幕”并写明保留的环境声（共用约束 8）；“无对白”“无字幕”各管各的，不为凑齐默认写静音或无水印。剧本里的信件、招牌等画内文字照写。
+- **语言**：正文用中文（Skill：“使用用户的语言”，官方示例也全为中文），台词和画面文字保持原语言原字句；非中文台词注明语种。
+- **中文对照**：正文本身是中文，不另写对照节点。
+
+### 官方指南补充（Skill 未写）
+
+- **声音特殊字符**：台词 `「」`，音效 `{}`（`{画外右侧传来敲门声}`），语气词与非语言发声 `「< >」` 可与台词连用（`「<抽泣>我没事……真的。」`），希望出现的字幕用 `" "` 并写明位置。
+- **台词公式**：说话人 + 情绪及强度 + 语气及意图 + 语速 + 音量 + 发声类型；**人声公式**：角色 + 性别 + 年龄 + 音色 + 语种 + 口音。
+- **常见问题**：哭戏写明强度并排除夸张表现（“悲伤但克制，眼眶微湿，不落泪”“鼻部保持原有肤色”）；空间用一套固定物参照系，移动按“起点 → 路径 → 终点 → 朝向”；道具同一名称，变化显式写拿起、放下等动作；群像逐一写出外观差异；少用照片级、8K、超写实。
+- **实测教训**（nawusijia/happywan-test）：持续的空间约束（如“始终站在柜台外”）每个相关镜头都要写，漏写会穿模。
+
 ## 动作、声音与镜头词汇
 
 镜头术语要精确表达画面，而非盲套旧映射。大远景可用 extreme wide shot，远景 wide shot，全景 full shot，中景 medium shot，近景 medium close-up，特写 close-up，大特写 extreme close-up。近景不能一律翻成面部特写，构图部位有歧义时写清裁切。
@@ -215,4 +269,4 @@ T2VA 没有首行指令；I2VA / FL2VA / L2VA 首行指令照 h3PromptBase.md 2.
 
 验收时看实际媒体的身份、动作/道具接触、人物左右与视线、镜头顺序、对白完整性、声音来源与口型、末尾是否截断，以及前后片段的实际交界状态。逐项写明已查看的证据与问题位置。当前工具无法播放/理解视频或读取音轨时，由用户预览回报，记录“待用户核验”；文件路径与成功状态不能冒充已经看过、听过。用户采用前，成功视频仍是候选。
 
-依据 v1.1.8（cd3e7c4）中 data/modelPrompt/video/seedance2Multi-parameterMode.md、wan2.6Single-imageFirstFrameMode.md、universalFirstAndLastFrameMode.md、universalMulti-parameterMode.md，以及 src/routes/production/workbench/generateVideoPrompt.ts。旧模板描述的语法和效果不是对当前模型的实测承诺。MiniMax H3 部分依据用户 2026-11-17 提供的官方指南（[h3PromptBase.md](h3PromptBase.md)、[h3PromptReference.md](h3PromptReference.md)）。
+依据 v1.1.8（cd3e7c4）中 data/modelPrompt/video/seedance2Multi-parameterMode.md、wan2.6Single-imageFirstFrameMode.md、universalFirstAndLastFrameMode.md、universalMulti-parameterMode.md，以及 src/routes/production/workbench/generateVideoPrompt.ts。旧模板描述的语法和效果不是对当前模型的实测承诺。MiniMax H3 部分依据用户 2026-11-17 提供的官方指南（[h3PromptBase.md](h3PromptBase.md)、[h3PromptReference.md](h3PromptReference.md)）。HappyWan 部分依据千问平台官方 [Prompt 指南](https://platform.qianwenai.com/docs/developer-guides/accuracy-tuning/happywan-prompt-guide) 与 [视频生成文档](https://platform.qianwenai.com/docs/developer-guides/video-generation/happywan-guide)（2026-12-15 读取全文）与官方 happywan-pe Skill 原文（[happywanPe.md](happywanPe.md)），穿模教训来自 nawusijia/happywan-test 实测。
