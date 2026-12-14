@@ -1490,6 +1490,7 @@ async function geminiMessages(req, res, body, asked) {
 // A model listed once per effort (`gemini-4-neon-high`) shows once; the request's effort picks the variant.
 
 const AGY_PREFIX = 'agy:';
+const AGY_EAGER_BUDGET_CHARS = 45000; // always-loaded tools stay under this, the largest go lazy (see agyToolServer)
 const AGY_MCP_PREFIX = `mcp_${MCP_NAME}_`; // how agy names the caller's tools in its permission requests
 const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const AGY_DEFAULT_LEVEL = ['high', 'xhigh', 'medium', 'max', 'low'];
@@ -1500,7 +1501,7 @@ const AGY_WORKDIR = join(os.tmpdir(), 'toonflow-agy'); // an empty folder: agy w
 // in --settings was not applied (tried 2026-11-24). So they stay, are refused when asked for, and a turn that a refusal
 // ended with nothing said is prompted once more (AGY_NUDGES): refused, agy stops rather than trying something else.
 const AGY_NUDGES = 2;
-const AGY_NOTE = `\n\n---\n（运行说明：你在 Antigravity 里运行，但替 Toonflow 工作。能用的工具只有名为 ${MCP_NAME} 的 MCP 服务器提供的工具（对应原工具名）；Antigravity 自带的命令行（run_command）、读写文件、grep、搜索、浏览器、子代理等工具在这里都不可用，调用会被拒绝，不要用（唯一例外：工具结果里的图片被存成“Resource offloaded to file:///…”时，可以用查看文件工具打开那个图片文件看图）；要查找或读取 Toonflow 里的东西，用 ${MCP_NAME} 的工具。如果此前的对话以文字记录给出，它在 <conversation_history> 里，其中“[调用工具 …]”和“[工具结果 …]”只是已经发生过的记录：需要用工具时直接调用工具，不要用文字模仿。）`;
+const AGY_NOTE = `\n\n---\n（运行说明：你在 Antigravity 里运行，但替 Toonflow 工作。能用的工具只有名为 ${MCP_NAME} 的 MCP 服务器提供的工具（对应原工具名）；Antigravity 自带的命令行（run_command）、读写文件、grep、搜索、浏览器、子代理等工具在这里都不可用，调用会被拒绝，不要用（例外：工具结果里的图片被存成“Resource offloaded to file:///…”时，可以用查看文件工具打开那个图片文件看图；${MCP_NAME} 里标为按需加载（lazy-loaded）的工具，先用查看文件工具读它在 mcp 目录下的 <工具名>.json 看参数，再用 call_mcp_tool 调用）；要查找或读取 Toonflow 里的东西，用 ${MCP_NAME} 的工具。如果此前的对话以文字记录给出，它在 <conversation_history> 里，其中“[调用工具 …]”和“[工具结果 …]”只是已经发生过的记录：需要用工具时直接调用工具，不要用文字模仿。）`;
 
 // ACT: agy does not show the model an image in an MCP tool result above ~8 KB (a real video frame is 20–50 KB): it saves
 // it as brain/<session>/.system_generated/steps/<n>/media_<k>.<ext> and the model reads only "[Resource offloaded to
@@ -2268,12 +2269,26 @@ function agyToolServer(session) {
   const mcp = new McpServer({ name: MCP_NAME, version: '1.0.0' }, { capabilities: { tools: {} } });
   // alwaysLoad: agy otherwise offers MCP tools on demand, through a discovery step the toonflow agent does not have
   // (excludeDefaultComponents), so it saw none of them.
-  mcp.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: session.tools.map((t) => ({
-      name: t.name, description: t.description || '', inputSchema: re2Schema(t.input_schema || { type: 'object', properties: {} }),
-      _meta: { 'antigravity/alwaysLoad': true },
-    })),
-  }));
+  mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = session.tools.map((t) => {
+      const inputSchema = re2Schema(t.input_schema || { type: 'object', properties: {} });
+      return { name: t.name, description: t.description || '', inputSchema, size: JSON.stringify(inputSchema).length + (t.description?.length ?? 0) };
+    });
+    // ACT: always-loaded tools share agy's ~20k-token budget, and past it agy drops the largest from the prompt
+    // (seen 2026-12-15: Toonflow's editVideo, a 31 KB schema next to 55 KB of other tools, never reached the model;
+    // yonyou-claude-web's agyGateway.ts saw the same). So the largest stay lazy until the rest fit: agy lists them,
+    // the model reads the schema file and calls them via call_mcp_tool.
+    const lazy = new Set();
+    let total = tools.reduce((n, t) => n + t.size, 0);
+    for (const t of [...tools].sort((a, b) => b.size - a.size)) {
+      if (total <= AGY_EAGER_BUDGET_CHARS) break;
+      lazy.add(t.name);
+      total -= t.size;
+    }
+    return {
+      tools: tools.map(({ size, ...t }) => (lazy.has(t.name) ? t : { ...t, _meta: { 'antigravity/alwaysLoad': true } })),
+    };
+  });
   mcp.server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
     const i = session.calls.findIndex((c) => c.name === name);
