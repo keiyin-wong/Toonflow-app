@@ -510,6 +510,21 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       }
     }
 
+    // 手机宽度：面板切换靠右，避开左上角菜单；共享栏靠左，给下方的画布菜单留出位置。
+    @container workspaceTools (max-width: 640px) {
+      .panelSwitcher {
+        left: auto;
+        right: 15px;
+        transform: none;
+      }
+
+      .shareBar {
+        left: 15px;
+        max-width: calc(100% - 30px);
+        transform: none;
+      }
+    }
+
     .bottomTools {
       position: absolute;
       bottom: 15px;

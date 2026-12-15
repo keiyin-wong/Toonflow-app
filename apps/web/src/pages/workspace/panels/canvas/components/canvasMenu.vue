@@ -856,6 +856,21 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
   }
 }
 
+// 手机宽度：顶部菜单、面板切换、共享栏各占一行，画布菜单和余额依次放在下面，避免互相遮挡。
+@container canvasWorkspace (max-width: 640px) {
+  .canvasMenuPanel.vue-flow__panel {
+    top: 77px;
+    max-width: calc(100% - 30px);
+  }
+
+  .canvasMenu { margin-left: 0; }
+
+  .balanceMenuPanel.vue-flow__panel {
+    top: 119px;
+    right: 0;
+  }
+}
+
 .canvasPicker {
   .iconButton { width: 28px; height: 28px; padding: 0; margin: 0; }
 
