@@ -62,7 +62,7 @@ export async function compactAgentSession({ cwd, sessionsDir, sessionPath, provi
       } finally {
         signal?.removeEventListener("abort", abort);
       }
-      const contextUsage = getAgentContext(history, runtimeModel.contextWindow);
+      const contextUsage = getAgentContext(history, session.model?.contextWindow ?? runtimeModel.contextWindow);
       return { tokensBefore: before, tokensAfter: contextUsage?.tokens, stats: getAgentStats(history), contextUsage };
     } finally {
       session.dispose();

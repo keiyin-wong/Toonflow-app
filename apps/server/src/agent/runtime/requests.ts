@@ -1,7 +1,7 @@
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { raceWithAbortSignal } from "@earendil-works/pi-ai/utils/abort";
 import type { AssistantMessage, AssistantMessageEvent, ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { getLastAssistantUsage, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { createHash, randomUUID } from "node:crypto";
 import { getAgentImageReference, getOffloadedImageText, readAgentImage, saveAgentImage } from "@/agent/runtime/imageAttachments";
 import type { AgentImageReference } from "@/agent/runtime/imageAttachments";
@@ -13,6 +13,7 @@ import { createBillingUsageTracker } from "@/utils/ai/billingUsage";
 import { modelGateway, requireDirectModelAccess } from "@/utils/multiTenant/gateway";
 import type { ModelOutcome } from "@toonflow/multi-tenant-gateway/types";
 import { getRuntimeModelConfiguration } from "@/agent/runtime/model";
+import { getSubProxyWindow, isSubProxy, readSubProxyWindow } from "@/utils/subProxy/contextWindow";
 import { t } from "@/lib/i18n";
 
 function contentHash(value: unknown) {
@@ -56,6 +57,24 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
   }
   const history = session.sessionManager;
   const cwd = history.getCwd();
+  // SDK 在工具轮之间直接扫描消息估算上下文。压缩保留的旧回复仍带有压缩前的 usage，
+  // 新一轮未上报用量时不能拿它再次触发压缩。只替换预检副本，历史统计和消息签名不变。
+  const prepare = session.agent.prepareNextTurnWithContext;
+  if (prepare && !configured?.execution && isSubProxy(session.model?.baseUrl, session.model?.api)) session.agent.prepareNextTurnWithContext = async (turn, signal) => {
+    const { messages } = turn.context;
+    if (messages[0]?.role !== "compactionSummary") return prepare(turn, signal);
+    const branch = history.getBranch();
+    const boundary = branch.findLastIndex(entry => entry.type === "compaction");
+    if (boundary < 0 || getLastAssistantUsage(branch.slice(boundary + 1))) return prepare(turn, signal);
+    const retained = new Set(branch.slice(0, boundary).flatMap(entry =>
+      entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : []));
+    const snapshot = messages.map(message => message.role === "assistant" && retained.has(message)
+      ? { ...message, usage: { ...message.usage, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } }
+      : message);
+    const next = await prepare({ ...turn, context: { ...turn.context, messages: snapshot } }, signal);
+    if (next?.context?.messages === snapshot) return { ...next, context: { ...next.context, messages } };
+    return next;
+  };
   function wakeRetryForSteering() {
     if (!runSignal?.aborted && session.isRetrying && session.agent.getQueuedMessages().steering.some(message => message.role === "user"
       || (message.role === "custom" && message.customType === "agentMessage"))) {
@@ -119,6 +138,12 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
     void (async () => {
       let partial: AssistantMessage | undefined;
       let hasOutput = false;
+      const subscription = !configured?.execution && isSubProxy(model.baseUrl, model.api);
+      let responseWindow: number | undefined;
+      function applyWindow(value: number) {
+        model.contextWindow = value;
+        if (session.model?.id === model.id && session.model.provider === model.provider) session.model.contextWindow = value;
+      }
       const usageTracker = createBillingUsageTracker(model.api);
       const failure = (): ModelOutcome => !usageTracker.submitted() ? { kind: "notSubmitted" }
         : usageTracker.rejected() ? { kind: "rejected", delivered: hasOutput } : { kind: "unknown" };
@@ -350,6 +375,10 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
                 });
               }
               const response = await request(input, { ...init, signal });
+              if (subscription) {
+                responseWindow = readSubProxyWindow(model.id, response.headers);
+                if (responseWindow) applyWindow(responseWindow);
+              }
               if (response.status !== 413) return withResponseIdleTimeout(response);
               http413 = true;
               const headers = new Headers(response.headers);
@@ -419,6 +448,11 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
           failure,
         }) : { value: await execute(), billing: undefined };
         if (result.billing?.status === "held") throw new Error("模型账务处理失败，请联系管理员");
+        // 必须先更新 SDK 正在使用的模型，done 之后它立即按本次 usage 判断是否压缩。
+        if (subscription && !responseWindow && model.id.startsWith("agy:") && result.value.type === "done") {
+          const learned = await getSubProxyWindow(model.id, true);
+          if (learned) applyWindow(learned);
+        }
         output.push(result.value);
       } catch (error) {
         const reason = runSignal?.aborted ? runSignal.reason : operationSignal?.aborted ? operationSignal.reason : error;

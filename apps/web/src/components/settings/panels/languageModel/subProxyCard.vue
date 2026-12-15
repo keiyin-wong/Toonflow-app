@@ -2,11 +2,11 @@
   <el-card v-if="status" class="subProxyCard" shadow="never">
     <div class="subProxyHeader">
       <div class="subProxyTitle">
-        <el-text tag="strong">本机订阅（Claude / Gemini）</el-text>
+        <el-text tag="strong">本机订阅（Claude / Gemini / Codex / Antigravity）</el-text>
         <el-tag v-if="status.provider" size="small" type="success" effect="plain">已添加</el-tag>
       </div>
       <el-space wrap>
-        <el-button text :icon="IconRefresh" :loading="checking" @click="check">重新检测</el-button>
+        <el-button text :icon="IconRefresh" :loading="checking || querying" @click="check">重新检测</el-button>
         <el-button v-if="status.running" type="primary" plain :loading="adding" :disabled="!anyReady" @click="add">
           <template v-if="status.provider">补充新登录的模型</template>
           <template v-else>添加本机订阅模型</template>
@@ -28,6 +28,16 @@
             <el-text tag="strong" size="small">{{ row.name }}</el-text>
             <el-text size="small" :type="row.ready ? 'success' : 'info'">{{ row.state }}</el-text>
             <el-text v-if="!row.ready" class="rowHelp" size="small" type="info">{{ row.help }}</el-text>
+            <template v-if="row.quota">
+              <el-text v-if="querying" size="small" type="info">正在查询额度…</el-text>
+              <el-text v-else-if="!row.quota.length" size="small" type="info">暂无额度数据</el-text>
+              <template v-else>
+                <el-text v-for="(item, index) in row.quota" :key="index" size="small" :type="item.remaining === 0 ? 'warning' : 'info'">
+                  {{ item.name }} {{ item.window }} · {{ t`剩余 ${Number(item.remaining.toFixed(2))}%` }}
+                  <template v-if="item.reset"> · {{ t`${new Date(item.reset).toLocaleString()} 重置` }}</template>
+                </el-text>
+              </template>
+            </template>
           </div>
         </li>
       </ul>
@@ -40,11 +50,14 @@ import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { t } from "@toonflow/i18n/vue";
 import { IconCircleCheck, IconCircleDashed, IconRefresh } from "@tabler/icons-vue";
-import { addSubProxyProvider, readSubProxyStatus, type SubProxyAddResult, type SubProxyStatus } from "@/lib/subProxy";
+import { addSubProxyProvider, readSubProxyStatus, readSubProxyQuota, type SubProxyQuota, type SubProxyAddResult, type SubProxyStatus } from "@/lib/subProxy";
 
 const status = ref<SubProxyStatus>();
 const checking = ref(false);
 const adding = ref(false);
+const quota = ref<SubProxyQuota>({});
+const querying = ref(false);
+let checkId = 0;
 
 const claudeReady = computed(() => !!status.value?.claude?.installed && !!status.value.claude.loggedIn);
 const anyReady = computed(() => !!status.value?.legacy || claudeReady.value || !!status.value?.agy?.installed);
@@ -70,11 +83,11 @@ const rows = computed(() => {
         : !geminiSetUp ? t`在 PowerShell 运行 gemini，按提示完成首次设置并发一句话试试；公司或 Workspace 账号还要设置 GOOGLE_CLOUD_PROJECT。` : t`先按第一项装好并登录 Claude Code。`,
     },
     {
-      name: t`Codex（ChatGPT 订阅）`, ready: claudeReady.value && !!value.codex?.loggedIn, state: codexState,
+      name: t`Codex（ChatGPT 订阅）`, ready: claudeReady.value && !!value.codex?.loggedIn, state: codexState, quota: value.codex?.loggedIn ? quota.value.codex ?? [] : undefined,
       help: value.codex?.loggedIn ? t`先按第一项装好并登录 Claude Code。` : t`先装 Node.js，再运行 ${"npm install -g @openai/codex"}，然后运行 codex 登录 ChatGPT 账号。`,
     },
     {
-      name: t`Antigravity（Google AI Pro / Ultra 订阅）`, ready: !!value.agy?.installed,
+      name: t`Antigravity（Google AI Pro / Ultra 订阅）`, ready: !!value.agy?.installed, quota: value.agy?.installed ? quota.value.agy ?? [] : undefined,
       state: value.agy?.installed ? t`已安装` : t`未安装`,
       help: t`安装 Google Antigravity 并用 Google AI Pro / Ultra 账号登录。`,
     },
@@ -90,13 +103,27 @@ const reasons: Record<NonNullable<SubProxyAddResult["reason"]>, () => string> = 
 };
 
 async function check() {
+  const id = ++checkId;
   checking.value = true;
+  querying.value = false;
+  quota.value = {};
   try {
-    status.value = await readSubProxyStatus();
+    const result = await readSubProxyStatus();
+    if (id !== checkId) return;
+    status.value = result;
+    if (result.running && (result.codex?.loggedIn || result.agy?.installed)) {
+      querying.value = true;
+      checking.value = false;
+      const data = await readSubProxyQuota().catch(() => ({}));
+      if (id === checkId) quota.value = data;
+    }
   } catch {
-    status.value = { running: false, provider: null };
+    if (id === checkId) status.value = { running: false, provider: null };
   } finally {
-    checking.value = false;
+    if (id === checkId) {
+      checking.value = false;
+      querying.value = false;
+    }
   }
 }
 
@@ -104,7 +131,7 @@ async function add() {
   adding.value = true;
   try {
     const result = await addSubProxyProvider();
-    if (result.changed) ElMessage.success(t`已添加 ${result.added ?? 0} 个本机订阅模型`);
+    if (result.changed) ElMessage.success(result.added ? t`已添加 ${result.added} 个本机订阅模型` : t`已更新本机订阅模型的上下文窗口`);
     else ElMessage.info(result.reason ? reasons[result.reason]() : t`没有可添加的模型`);
     await check();
   } catch (error) {

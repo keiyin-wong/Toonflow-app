@@ -12,10 +12,18 @@ import { getReadableFileMimeType } from "@/lib/documentFormats";
 import { readDocument } from "@/utils/documents";
 import { getConfiguredProviders, getModelLimits, getModelReasoning, getProviderBaseUrl, providerSchema } from "@/utils/ai/provider";
 import { modelGateway, requireDirectModelAccess } from "@/utils/multiTenant/gateway";
+import { getSubProxyWindow, isSubProxy } from "@/utils/subProxy/contextWindow";
 import { createBillingUsageTracker } from "@/utils/ai/billingUsage";
 
 export { fetchProviderModels } from "@/utils/ai/models";
 export { accountProviderSchema, getAccountProvider, getAccountToken, getConfiguredProviders, getModelLimits, getModelReasoning, providerSchema, reasoningEffortsSchema } from "@/utils/ai/provider";
+
+export async function getDirectModelLimits(providerId: string, provider: z.infer<typeof providerSchema>, model: z.infer<typeof providerSchema>["models"][number]) {
+  const limits = getModelLimits(providerId, model);
+  if (modelGateway.enabled() || !isSubProxy(provider.apiUrl, provider.protocol)) return limits;
+  const contextWindow = await getSubProxyWindow(model.id) ?? model.contextWindow ?? limits.contextWindow;
+  return { ...limits, contextWindow };
+}
 
 export async function getConfiguredModel(providerId: string, modelId: string) {
   const execution = modelGateway.enabled() ? await modelGateway.resolve("text", providerId, modelId) : undefined;
@@ -30,7 +38,7 @@ export async function getConfiguredModel(providerId: string, modelId: string) {
   if (!model) throw Object.assign(new Error("所选模型不存在，请重新选择"), { status: 400 });
   const baseUrl = getProviderBaseUrl(provider.apiUrl, provider.protocol);
   const upstreamProviderId = execution?.route.providerId ?? providerId;
-  const limits = getModelLimits(upstreamProviderId, model);
+  const limits = execution ? getModelLimits(upstreamProviderId, model) : await getDirectModelLimits(providerId, provider, model);
   return {
     provider,
     model: { ...model, label: execution?.route.label ?? model.label, ...getModelReasoning(upstreamProviderId, model, provider.protocol), contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens },
@@ -42,19 +50,19 @@ export type ConfiguredModel = Awaited<ReturnType<typeof getConfiguredModel>>;
 
 export async function listAiModels() {
   if (modelGateway.enabled()) return modelGateway.catalog(["text"]);
-  return getConfiguredProviders().flatMap(item => {
+  return Promise.all(getConfiguredProviders().flatMap(item => {
     const parsed = providerSchema.extend({ id: z.string().min(1), label: z.string() }).safeParse(item);
     if (!parsed.success) return [];
     const provider = parsed.data;
-    return provider.models.filter(model => model.id.trim()).map(model => {
-      const limits = getModelLimits(provider.id, model);
+    return provider.models.filter(model => model.id.trim()).map(async model => {
+      const limits = await getDirectModelLimits(provider.id, provider, model);
       return {
         providerId: provider.id, providerLabel: provider.label, protocol: provider.protocol, modelId: model.id, label: model.label,
         contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens,
         reasoningLevels: getModelReasoning(provider.id, model, provider.protocol).reasoningLevels,
       };
     });
-  });
+  }));
 }
 
 export function publicAiMessage(configured: ConfiguredModel, message: AssistantMessage, usageKnown = true) {

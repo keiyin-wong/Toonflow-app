@@ -3771,9 +3771,24 @@
     "apps/web/src/components/settings/panels/languageModel/index.vue",
     "apps/web/src/components/settings/panels/mediaModel/index.vue"
   ],
-  "本机订阅（Claude / Gemini）": [
+  "本机订阅（Claude / Gemini / Codex / Antigravity）": [
     "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue",
     "apps/server/src/utils/subProxy/index.ts"
+  ],
+  "正在查询额度…": [
+    "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"
+  ],
+  "暂无额度数据": [
+    "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"
+  ],
+  "剩余 {0}%": [
+    "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"
+  ],
+  "{0} 重置": [
+    "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"
+  ],
+  "已更新本机订阅模型的上下文窗口": [
+    "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"
   ],
   "已添加": [
     "apps/web/src/components/settings/panels/languageModel/subProxyCard.vue"

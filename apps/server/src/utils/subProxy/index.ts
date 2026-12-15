@@ -1,10 +1,11 @@
+import { isSubProxy, subProxyUrl, validWindow } from "./contextWindow";
 import conf from "@/utils/conf";
 import { providerSchema } from "@/utils/ai";
 import { t } from "@/lib/i18n";
 
 // ACT: 本机订阅代理（claude-sub-proxy，桌面版随应用启动，见 apps/desktop/src/subProxy.ts）把 Claude Code、Gemini CLI、
 // Codex、Antigravity 的登录态转成 Anthropic Messages API。这里只读它的检测结果，并把能用的模型加成一个自定义供应商。
-export const subProxyUrl = process.env.TOONFLOW_SUB_PROXY_URL ?? "http://127.0.0.1:3470";
+export { subProxyUrl } from "./contextWindow";
 const providerId = "claudeSub";
 
 export interface SubProxyStatus {
@@ -18,8 +19,6 @@ export interface SubProxyStatus {
   gemini?: { loggedIn: boolean; ready?: boolean; problem?: string };
   agy?: { installed: boolean };
 }
-
-const sameUrl = (value: unknown) => typeof value === "string" && value.replace(/\/+$/, "") === subProxyUrl;
 
 export async function readSubProxyStatus(): Promise<SubProxyStatus> {
   try {
@@ -36,7 +35,7 @@ export async function readSubProxyStatus(): Promise<SubProxyStatus> {
 export function existingSubProxyProvider(): string | null {
   const providers = conf.get("settings", {}).customProviders;
   if (!Array.isArray(providers)) return null;
-  const found = providers.find(item => sameUrl(item?.apiUrl) && item?.protocol === "anthropic-messages");
+  const found = providers.find(item => isSubProxy(item?.apiUrl, item?.protocol));
   return typeof found?.id === "string" ? found.id : null;
 }
 
@@ -53,8 +52,11 @@ async function readModels(status: SubProxyStatus) {
   // ACT: 列 Claude 模型时代理会启动一次 Claude Code，首次可能要十几秒。
   const response = await fetch(`${subProxyUrl}/v1/models`, { signal: AbortSignal.timeout(45000) });
   if (!response.ok) throw new Error(t`本机订阅代理返回 ${response.status}`);
-  const { data } = await response.json() as { data: { id: string; display_name?: string }[] };
-  return data.filter(model => usable(status, model.id)).map(model => ({ id: model.id, label: model.display_name || model.id }));
+  const { data } = await response.json() as { data: { id: string; display_name?: string; inputTokenLimit?: number }[] };
+  return data.filter(model => usable(status, model.id)).map(model => ({
+    id: model.id, label: model.display_name || model.id,
+    ...(validWindow(model.inputTokenLimit) ? { contextWindow: model.inputTokenLimit } : {}),
+  }));
 }
 
 /** `reason`：done 已自动添加过、noProxy 没有代理、exists 已有供应商、noModels 没有登录好的订阅、allAdded 模型都已添加。 */
@@ -78,19 +80,24 @@ export async function addSubProxyProvider(auto: boolean): Promise<AddResult> {
   // ACT: 读模型可能要十几秒，期间用户可能保存过设置；写入前重新读取最新设置。
   const settings = conf.get("settings", {});
   const providers = Array.isArray(settings.customProviders) ? [...settings.customProviders] : [];
-  const index = providers.findIndex(item => sameUrl(item?.apiUrl) && item?.protocol === "anthropic-messages");
+  const index = providers.findIndex(item => isSubProxy(item?.apiUrl, item?.protocol));
   let added = models.length;
   let id = providerId;
   if (index >= 0) {
-    const current = providers[index] as { id: string; models: { id: string; label: string }[] };
+    const current = providers[index] as { id: string; models: { id: string; label: string; contextWindow?: number }[] };
     const fresh = models.filter(model => !current.models.some(item => item.id === model.id));
     added = fresh.length;
     id = current.id;
-    if (!added) return { changed: false, providerId: id, reason: "allAdded" };
-    providers[index] = { ...current, models: [...current.models, ...fresh] };
+    const windows = new Map(models.map(model => [model.id, model.contextWindow]));
+    const updated = current.models.map(model => {
+      const contextWindow = windows.get(model.id);
+      return contextWindow && contextWindow !== model.contextWindow ? { ...model, contextWindow } : model;
+    });
+    if (!added && updated.every((model, i) => model === current.models[i])) return { changed: false, providerId: id, reason: "allAdded" };
+    providers[index] = { ...current, models: [...updated, ...fresh] };
   } else {
     while (providers.some(item => item?.id === id)) id = `${providerId}${providers.length}`;
-    providers.push({ id, label: t`本机订阅（Claude / Gemini）`, ...providerSchema.parse({ apiUrl: subProxyUrl, apiKey: "local", protocol: "anthropic-messages", models }) });
+    providers.push({ id, label: t`本机订阅（Claude / Gemini / Codex / Antigravity）`, ...providerSchema.parse({ apiUrl: subProxyUrl, apiKey: "local", protocol: "anthropic-messages", models }) });
   }
   conf.set("settings", { ...settings, customProviders: providers });
   conf.set("subProxyAutoAdded", true);

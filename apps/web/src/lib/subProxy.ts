@@ -14,6 +14,16 @@ export interface SubProxyStatus {
 }
 export interface SubProxyAddResult { changed: boolean; providerId?: string; added?: number; reason?: "done" | "noProxy" | "exists" | "noModels" | "allAdded" }
 
+export interface QuotaRow { name: string; window: string; remaining: number; reset: string | null }
+export interface SubProxyQuota { codex?: QuotaRow[]; agy?: QuotaRow[] }
+
+export async function readSubProxyQuota() {
+  const { data } = await axios.get<{ data: SubProxyQuota }>("/api/subProxy/status", {
+    params: { quota: 1 }, headers: { "x-toonflow-workspace": "1" }, timeout: 32000,
+  });
+  return data.data;
+}
+
 export async function readSubProxyStatus() {
   const { data } = await axios.get<{ data: SubProxyStatus }>("/api/subProxy/status", { headers: { "x-toonflow-workspace": "1" } });
   return data.data;

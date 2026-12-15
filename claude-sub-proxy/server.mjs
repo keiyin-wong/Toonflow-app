@@ -26,6 +26,9 @@
 //   Toonflow: protocol anthropic-messages, API URL http://127.0.0.1:3470, any API key. Claude, Codex, Gemini and
 //   Antigravity models alike; each model a Toonflow chat can pick is listed under the provider in Settings → text models.
 import http from 'node:http';
+import { callId, toResponses, codexUsage, codexSdkEnv, effectiveWindow, codexCacheKey, codexCountTokens, estimateUsage, calibrateUsage } from './codexCore.mjs';
+import { approvedCallIndex, bridgeTools, roundsNote, roundStats } from './sessionPolicy.mjs';
+import { readQuota, rememberCodexQuota } from './quota.mjs';
 import os from 'node:os';
 import fs from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -114,35 +117,43 @@ function systemText(system) {
 }
 
 /** Renders message blocks as text; images and PDFs are collected to attach to the one user message Claude Code gets. */
-function render(blocks, attachments) {
+function render(blocks, attachments, seen) {
   if (typeof blocks === 'string') return blocks;
   const out = [];
   for (const b of blocks || []) {
     if (b.type === 'text') out.push(b.text);
     else if (b.type === 'image' || b.type === 'document') {
       if (b.source?.type === 'base64') {
-        attachments.push({ type: b.type, source: b.source });
-        out.push(`[${b.type === 'image' ? '图片' : '文档'} #${attachments.length}，见附件]`);
+        // On history replay, refer to identical images by their existing attachment number.
+        const key = seen && b.type === 'image' && typeof b.source.data === 'string' ? `${b.source.media_type}:${hash(b.source.data)}` : null;
+        let index = key && seen.get(key);
+        if (!index) {
+          index = attachments.push({ type: b.type, source: b.source });
+          if (key) seen.set(key, index);
+        }
+        out.push(`[${b.type === 'image' ? '图片' : '文档'} #${index}，见附件]`);
       } else if (b.source?.type === 'url') out.push(`[${b.type}: ${b.source.url}]`);
       else out.push(`[${b.type}（无法转发的来源）]`);
     } else if (b.type === 'tool_use') out.push(`[调用工具 ${b.name}（id=${b.id}），参数：${JSON.stringify(b.input)}]`);
     else if (b.type === 'tool_result') {
-      out.push(`[工具结果（id=${b.tool_use_id}）${b.is_error ? '，出错' : ''}：\n${render(b.content ?? '', attachments)}\n]`);
+      out.push(`[工具结果（id=${b.tool_use_id}）${b.is_error ? '，出错' : ''}：\n${render(b.content ?? '', attachments, seen)}\n]`);
     }
     // thinking / redacted_thinking: not replayed.
   }
   return out.join('\n');
 }
 
-function buildPrompt(messages) {
+function buildPrompt(messages, limit = Infinity) {
   const attachments = [];
-  const last = messages[messages.length - 1];
-  const history = messages.slice(0, -1).map((m) => `【${m.role === 'user' ? 'user' : 'assistant'}】\n${render(m.content, attachments)}`);
-  const latest = render(last?.content ?? '', attachments);
-  const text = history.length
-    ? `<conversation_history>\n${history.join('\n\n')}\n</conversation_history>\n\n<latest_${last?.role ?? 'user'}_turn>\n${latest}\n</latest_${last?.role ?? 'user'}_turn>`
-    : latest;
-  return { text, attachments };
+  const seen = messages.length > 1 ? new Map() : undefined;
+  const last = messages.at(-1);
+  const turns = messages.slice(0, -1).map((m) => `【${m.role === 'user' ? 'user' : 'assistant'}】\n${render(m.content, attachments, seen)}`);
+  const latest = render(last?.content ?? '', attachments, seen);
+  if (!turns.length) return { history: '', text: latest, attachments };
+  const history = `<conversation_history>\n${turns.join('\n\n')}\n</conversation_history>`;
+  const text = `<latest_${last.role}_turn>\n${latest}\n</latest_${last.role}_turn>`;
+  if (Buffer.byteLength(history) + 2 + Buffer.byteLength(text) > limit) return { history, text, attachments };
+  return { history: '', text: `${history}\n\n${text}`, attachments };
 }
 
 const BRIDGE_NOTE = `\n\n---\n（运行说明：如果此前的对话以文字记录给出，它在 <conversation_history> 里；其中“[调用工具 …]”和“[工具结果 …]”是已经发生过的工具调用记录，只供参考。现在接着以 assistant 身份回复最新一轮。需要用工具时，直接使用提供给你的工具（名称带 ${PREFIX} 前缀，对应原工具名），不要用文字模仿调用记录。）`;
@@ -259,7 +270,7 @@ function openSession(key, body, tools, keep, first) {
       ...CLAUDE_OPTIONS,
       cwd: os.tmpdir(),
       model: body.model,
-      systemPrompt: systemText(body.system) + BRIDGE_NOTE,
+      systemPrompt: systemText(body.system) + BRIDGE_NOTE + (tools.length && isCodexModel(body.model) ? roundsNote : ''),
       tools: [],
       settingSources: [],
       strictMcpConfig: true,
@@ -326,6 +337,11 @@ function onResult(session, m) {
     return;
   }
   // A turn still open at a result ended without a complete reply, so the process and the caller no longer agree.
+  if (isCodexModel(turn.msg.model) && (m.is_error || turn.msg.content.some(b => b.type === 'tool_use'))) {
+    failTurn(session, 502, 'Codex 回复中断，未执行未完成的工具调用');
+    closeSession(session);
+    return;
+  }
   if (turn.msg.content.length) {
     log('! 回复没有正常结束，已补齐。');
     for (const idx of [...turn.open].sort((a, b) => a - b)) turn.emit('content_block_stop', { type: 'content_block_stop', index: idx });
@@ -372,7 +388,14 @@ function onStreamEvent(session, e) {
   } else if (e.type === 'content_block_stop') {
     const idx = map.get(e.index);
     if (idx === undefined) return;
-    if (partialJson.has(idx)) { try { msg.content[idx].input = JSON.parse(partialJson.get(idx) || '{}'); } catch { msg.content[idx].input = {}; } }
+    if (partialJson.has(idx)) {
+      try { msg.content[idx].input = JSON.parse(partialJson.get(idx) || '{}'); }
+      catch {
+        failTurn(session, 502, '模型返回的工具参数不完整，未执行该调用');
+        closeSession(session);
+        return;
+      }
+    }
     open.delete(idx);
     emit('content_block_stop', { type: 'content_block_stop', index: idx });
   } else if (e.type === 'message_delta') {
@@ -399,7 +422,7 @@ function finishTurn(session, turn) {
     session.resultDue = true;
     session.settled = new Promise((r) => { session.settle = r; });
   }
-  log(`← ${msg.stop_reason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s cacheRead=${msg.usage.cache_read_input_tokens ?? 0} cacheWrite=${msg.usage.cache_creation_input_tokens ?? 0}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
+  log(`← ${msg.stop_reason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s ${roundStats(session, msg.usage)}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
   if (stream) res.end();
   else {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -421,16 +444,22 @@ function continuation(session, signatures, messages) {
   const blocks = added.flatMap((m) => blocksOf(m.content));
   const results = blocks.filter((b) => b.type === 'tool_result');
   // Every waiting tool must be answered, and nothing else: anything less would leave the process stuck or out of step.
-  if (results.length !== awaiting.size || !results.every((b) => awaiting.has(b.tool_use_id))) return undefined;
+  if (results.length !== awaiting.size || new Set(results.map((r) => r.tool_use_id)).size !== results.length || !results.every((b) => awaiting.has(b.tool_use_id))) return undefined;
   return { results, rest: blocks.filter((b) => b.type !== 'tool_result') };
 }
 
 async function handleMessages(res, body) {
   const stream = body.stream === true;
-  const tools = Array.isArray(body.tools) ? body.tools.filter((t) => t && t.name && !t.type?.startsWith?.('web_')) : [];
+  const tools = bridgeTools(body.tools);
   const messages = body.messages || [];
   const signatures = messages.map(signature);
-  const key = hash(JSON.stringify([body.model, systemText(body.system), tools, body.thinking?.type, body.output_config?.effort]));
+  if (isCodexModel(body.model)) {
+    await codexModelList();
+    if (res.destroyed) return;
+    const window = codexContextWindow(body.model);
+    if (window) res.setHeader('x-toonflow-context-window', window);
+  }
+  const key = hash(JSON.stringify([body.model, isCodexModel(body.model) ? codexModelCache?.account : null, systemText(body.system), tools, body.thinking?.type, body.output_config?.effort]));
 
   let session;
   let next;
@@ -492,8 +521,7 @@ const codexSlug = (model) => (isCodexModel(model) ? model.slice(CODEX_PREFIX.len
 
 /** The environment of a Claude Code process whose model is Codex: every model call, its aliases included, comes here. */
 function codexEnv(model, effort) {
-  const env = { ...process.env };
-  for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) delete env[k];
+  const env = codexSdkEnv(process.env, codexContextWindow(model));
   return {
     ...env,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}/codex-anthropic/${CODEX_EFFORTS.includes(effort) ? effort : 'default'}`,
@@ -529,6 +557,7 @@ let codexRefreshing = null;
 async function refreshCodex(auth) {
   const t = auth.tokens;
   const res = await fetch('https://auth.openai.com/oauth/token', {
+    signal: AbortSignal.timeout(12_000),
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: new URLSearchParams({ client_id: t.oauth_provenance?.client_id || CODEX_CLIENT_ID, grant_type: 'refresh_token', refresh_token: t.refresh_token, scope: 'openid profile email' }),
@@ -537,7 +566,10 @@ async function refreshCodex(auth) {
   const fresh = await res.json();
   // The refresh token rotates, so the new tokens go back to Codex's own file, or Codex would be signed out. Read it again
   // just before writing: Codex may have refreshed it meanwhile, and only the tokens are ours to change.
-  const now = readCodexAuth() ?? auth;
+  const now = readCodexAuth();
+  if (!now?.tokens || now.tokens.account_id !== t.account_id || now.tokens.refresh_token !== t.refresh_token) {
+    throw new CodexError(401, 'Codex 登录已发生变化，请重新发起请求。');
+  }
   now.tokens = { ...now.tokens, access_token: fresh.access_token, ...(fresh.id_token && { id_token: fresh.id_token }), ...(fresh.refresh_token && { refresh_token: fresh.refresh_token }) };
   now.last_refresh = new Date().toISOString();
   const tmp = `${codexAuthFile()}.proxy-${process.pid}.tmp`;
@@ -555,7 +587,9 @@ async function codexLogin(force = false) {
   if (!force && jwtExpiry(t.access_token) - Date.now() / 1000 > 300) return { access: t.access_token, account: t.account_id };
   if (!t.refresh_token) throw new CodexError(401, 'Codex 登录已过期，请在 Codex 里重新登录。');
   codexRefreshing ??= refreshCodex(auth).finally(() => { codexRefreshing = null; });
-  return codexRefreshing;
+  const login = await codexRefreshing;
+  if (login.account !== t.account_id) throw new CodexError(401, 'Codex 登录已切换，请重新发起请求。');
+  return login;
 }
 
 const codexHeaders = (login, extra = {}) => ({
@@ -568,10 +602,15 @@ const codexHeaders = (login, extra = {}) => ({
 
 /** Calls Codex, signing in again once if the token was refused. */
 async function codexFetch(url, init) {
-  let res = await fetch(url, { ...init, headers: codexHeaders(await codexLogin(), init.headers) });
+  let login = await codexLogin();
+  let res = await fetch(url, { ...init, headers: codexHeaders(login, init.headers) });
   if (res.status === 401) {
     await res.body?.cancel();
-    res = await fetch(url, { ...init, headers: codexHeaders(await codexLogin(true), init.headers) });
+    login = await codexLogin(true);
+    res = await fetch(url, { ...init, headers: codexHeaders(login, init.headers) });
+  }
+  if (url === `${CODEX_BASE}/responses`) {
+    try { rememberCodexQuota(res.headers, login.account); } catch {}
   }
   if (res.ok) return res;
   const raw = await res.text().catch(() => '');
@@ -588,137 +627,41 @@ async function codexFetch(url, init) {
 
 let codexModelCache = null;
 
+function localCodexModels() {
+  try {
+    const models = JSON.parse(fs.readFileSync(join(process.env.CODEX_HOME || join(os.homedir(), '.codex'), 'models_cache.json'), 'utf8')).models;
+    if (Array.isArray(models)) return models.filter(m => typeof m?.slug === 'string');
+  } catch {}
+  return [];
+}
+
+function codexContextWindow(model) {
+  const slug = codexSlug(model);
+  return effectiveWindow(codexModelCache?.list.find(m => m.slug === slug)) ?? effectiveWindow(localCodexModels().find(m => m.slug === slug));
+}
+
 /** Codex's model list for this login (kept an hour); empty when Codex is not signed in or cannot be reached. */
 async function codexModelList() {
-  if (codexModelCache && Date.now() - codexModelCache.at < 3600_000) return codexModelCache.list;
-  if (!readCodexAuth()?.tokens?.access_token) return [];
+  const tokens = readCodexAuth()?.tokens;
+  if (!tokens?.access_token) { codexModelCache = null; return []; }
+  const account = tokens.account_id;
+  if (codexModelCache?.account === account && codexModelCache && Date.now() < codexModelCache.until) return codexModelCache.list;
   try {
     const res = await codexFetch(`${CODEX_BASE}/models?client_version=${CODEX_CLIENT_VERSION}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
     const list = ((await res.json()).models ?? []).filter((m) => m.visibility !== 'hide');
-    codexModelCache = { at: Date.now(), list };
-    return list;
+    if (list.length) {
+      codexModelCache = { account, until: Date.now() + 3600_000, list };
+      return list;
+    }
   } catch (err) {
     log(`! 读取 Codex 模型列表失败：${err?.message || err}`);
-    return [];
   }
-}
-
-// --- Anthropic request → Responses
-
-/** Responses' function names are `[a-zA-Z0-9_-]{1,64}`; the same long name maps the same way every time. */
-function toCodexName(name) {
-  if (/^[\w-]{1,64}$/.test(name)) return name;
-  const clean = name.replace(/[^\w-]/g, '_') || '_';
-  return clean.length <= 64 ? clean : `${clean.slice(0, 55)}_${createHash('sha1').update(name).digest('hex').slice(0, 8)}`;
-}
-
-const callId = (id) => (/^[\w-]{1,64}$/.test(id) ? id : `call_${createHash('sha1').update(id).digest('hex').slice(0, 24)}`);
-
-/** A tool's schema as Codex takes it: no `$schema` / `$id`, no lookaround in patterns (the tool still checks its input when it runs). */
-function codexSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(codexSchema);
-  if (!schema || typeof schema !== 'object') return schema;
-  return Object.fromEntries(Object.entries(schema)
-    .filter(([key, value]) => key !== '$schema' && key !== '$id' && !(key === 'pattern' && typeof value === 'string' && /\(\?<?[=!]/.test(value)))
-    .map(([key, value]) => [key, codexSchema(value)]));
-}
-function codexParameters(schema) {
-  const s = schema && typeof schema === 'object' ? codexSchema(schema) : {};
-  if (!s.type) s.type = 'object';
-  if ((s.type === 'object' || (Array.isArray(s.type) && s.type.includes('object'))) && !s.properties) s.properties = {};
-  return s;
-}
-
-function mediaPart(b) {
-  const src = b.source;
-  if (src?.type === 'base64' && b.type === 'image') return { type: 'input_image', image_url: `data:${src.media_type || 'image/png'};base64,${src.data}` };
-  if (src?.type === 'url' && b.type === 'image') return { type: 'input_image', image_url: src.url };
-  if (src?.type === 'base64' && src.media_type === 'application/pdf') return { type: 'input_file', filename: 'document.pdf', file_data: `data:application/pdf;base64,${src.data}` };
-  if (src?.type === 'text') return { type: 'input_text', text: src.data };
-  return null;
-}
-
-function toResponses(req, effort, cacheKey) {
-  const slug = codexSlug(req.model);
-  const names = new Map(); // Codex's name of a tool → Claude Code's
-  const input = [];
-  // Claude Code's billing marker is not an instruction.
-  const system = (typeof req.system === 'string' ? [req.system] : Array.isArray(req.system) ? req.system.map((b) => b.text ?? '') : [])
-    .filter((t) => t && !t.startsWith('x-anthropic-billing-header'));
-  if (system.length) input.push({ type: 'message', role: 'developer', content: system.map((text) => ({ type: 'input_text', text })) });
-
-  for (const m of req.messages ?? []) {
-    const role = m.role === 'assistant' ? 'assistant' : 'user';
-    let parts = [];
-    const flush = (phase) => {
-      if (parts.length) input.push({ type: 'message', role, content: parts, ...(phase && { phase }) });
-      parts = [];
-    };
-    for (const b of blocksOf(m.content)) {
-      if (b.type === 'text') {
-        if (b.text) parts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: b.text });
-      } else if (b.type === 'image' || b.type === 'document') {
-        const p = role === 'user' && mediaPart(b);
-        if (p) parts.push(p);
-      } else if (b.type === 'thinking') {
-        // Codex's own encrypted reasoning, for the model that wrote it; anyone else's (a Claude turn's) is left out.
-        const sig = typeof b.signature === 'string' ? b.signature : '';
-        const at = sig.indexOf(':', CODEX_SIG.length);
-        if (role === 'assistant' && sig.startsWith(CODEX_SIG) && at > 0 && sig.slice(CODEX_SIG.length, at) === slug) {
-          flush();
-          input.push({ type: 'reasoning', summary: [], content: null, encrypted_content: sig.slice(at + 1) });
-        }
-      } else if (b.type === 'tool_use') {
-        flush('commentary'); // what the model wrote before a call is its preamble, as Codex marks it
-        input.push({ type: 'function_call', call_id: callId(b.id), name: toCodexName(b.name), arguments: JSON.stringify(b.input ?? {}) });
-      } else if (b.type === 'tool_result') {
-        flush();
-        const content = blocksOf(b.content);
-        const media = content.filter((c) => c.type !== 'text').map(mediaPart).filter(Boolean);
-        const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-        input.push({ type: 'function_call_output', call_id: callId(b.tool_use_id), output: media.length ? [...(text ? [{ type: 'input_text', text }] : []), ...media] : text || (b.is_error ? 'Error' : '') });
-      }
-    }
-    flush();
-  }
-
-  const tools = [];
-  for (const t of req.tools ?? []) {
-    if (typeof t.type === 'string' && t.type.startsWith('web_search_')) { tools.push({ type: 'web_search' }); continue; }
-    // Other Anthropic server tools have no Codex counterpart; the placeholder only keeps Anthropic's deferred loading on.
-    if (!t.input_schema || t.name === 'DeferredToolPlaceholder') continue;
-    const name = toCodexName(t.name);
-    names.set(name, t.name);
-    tools.push({ type: 'function', name, description: t.description ?? '', parameters: codexParameters(t.input_schema), strict: false });
-  }
-  const tc = req.tool_choice;
-  const toolChoice = !tc || tc.type === 'auto' ? 'auto' : tc.type === 'any' ? 'required' : tc.type === 'none' ? 'none'
-    : tc.type === 'tool' && tools.some((t) => t.name === toCodexName(tc.name)) ? { type: 'function', name: toCodexName(tc.name) } : 'auto';
-
-  return {
-    slug,
-    names,
-    body: {
-      model: slug,
-      instructions: '',
-      input,
-      ...(tools.length && { tools, tool_choice: toolChoice }),
-      parallel_tool_calls: !tc?.disable_parallel_tool_use,
-      reasoning: { ...(effort && { effort }), summary: 'auto' },
-      include: ['reasoning.encrypted_content'], // store:false keeps nothing, so the reasoning comes back to be sent again
-      store: false,
-      stream: true,
-      ...(cacheKey && { prompt_cache_key: cacheKey }),
-    },
-  };
+  const list = localCodexModels().filter(m => m.visibility !== 'hide');
+  codexModelCache = { account, until: Date.now() + 60_000, list };
+  return list;
 }
 
 // --- Responses events → Anthropic message and events
-
-const codexUsage = (u) => {
-  const cached = u?.input_tokens_details?.cached_tokens ?? 0;
-  return { input_tokens: Math.max(0, (u?.input_tokens ?? 0) - cached), cache_read_input_tokens: cached, cache_creation_input_tokens: 0, output_tokens: u?.output_tokens ?? 0 };
-};
 
 /** Builds the Anthropic message from the Responses stream's events as they arrive, sending each step as a stream event. */
 function translator(names, slug, send) {
@@ -809,7 +752,11 @@ function translator(names, slug, send) {
             const call = calls.get(item.id);
             if (call) {
               if (!call.args) args(call, item.arguments || '{}');
-              try { call.block.input = JSON.parse(call.json || '{}'); } catch { call.block.input = {}; }
+              try { call.block.input = JSON.parse(call.json || '{}'); } catch {
+                error = { type: 'api_error', message: 'Codex：工具调用参数不完整' };
+                break;
+              }
+              calls.delete(item.id);
               if (open === call.block) close();
             }
           }
@@ -817,11 +764,15 @@ function translator(names, slug, send) {
         }
         case 'response.completed':
         case 'response.incomplete': {
+          if (calls.size) {
+            error = { type: 'api_error', message: 'Codex：工具调用没有完整返回' };
+            break;
+          }
           close();
           const r = e.response ?? {};
           const why = r.incomplete_details?.reason;
           const reason = calledTool ? 'tool_use' : why === 'max_output_tokens' ? 'max_tokens' : why === 'content_filter' ? 'refusal' : 'end_turn';
-          stop = { reason, usage: codexUsage(r.usage) };
+          stop = { reason, usage: codexUsage(r.usage), raw: r.usage };
           send('message_delta', { type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage: stop.usage });
           send('message_stop', { type: 'message_stop' });
           break;
@@ -829,7 +780,8 @@ function translator(names, slug, send) {
         case 'response.failed':
         case 'error': {
           const err = e.response?.error ?? e.error ?? e;
-          error = { type: err.code === 'rate_limit_exceeded' || err.type === 'usage_limit_reached' ? 'rate_limit_error' : 'api_error', message: `Codex：${err.message || err.code || '请求失败'}` };
+          const limited = [err.code, err.type].some(value => ['rate_limit_exceeded', 'usage_limit_reached', 'rate_limit_error'].includes(value));
+          error = { type: limited ? 'rate_limit_error' : 'api_error', message: `Codex：${err.message || err.code || '请求失败'}` };
           break;
         }
       }
@@ -860,12 +812,15 @@ async function* sseEvents(res) {
 async function codexMessages(req, res, body, asked) {
   const slug = codexSlug(body.model);
   const effort = CODEX_EFFORTS.includes(asked) ? asked : (await codexModelList()).find((m) => m.slug === slug)?.default_reasoning_level;
-  // One cache key per Claude Code session, so Codex's prompt cache carries over from call to call.
+  // Subagents share a session id; include their opening message to separate their caches.
   const session = String(req.headers['x-claude-code-session-id'] ?? '') || (typeof body.metadata?.user_id === 'string' ? body.metadata.user_id : '');
-  const cacheKey = session ? hash(session).slice(0, 32) : undefined;
+  const cacheKey = codexCacheKey(session, body);
+  const sentKey = cacheKey && `${cacheKey}:${slug}`;
   const c = toResponses(body, effort, cacheKey);
-  // The last request as sent, to replay when a Codex turn misbehaves. Local only; overwritten each time.
-  fs.writeFile(join(BASE_DIR, 'codex-last-request.json'), JSON.stringify(c.body, null, 2), () => {});
+  const payload = JSON.stringify(c.body);
+  const bytes = Buffer.byteLength(payload);
+  // Large scripts and images should not be serialized twice and written to disk on every round.
+  if (process.env.CODEX_DEBUG === '1') fs.writeFile(join(BASE_DIR, 'codex-last-request.json'), payload, () => {});
   log(`  ↳ codex ${slug} effort=${effort ?? '-'} items=${c.body.input.length} tools=${c.body.tools?.length ?? 0}`);
 
   const abort = new AbortController();
@@ -874,33 +829,38 @@ async function codexMessages(req, res, body, asked) {
   const upstream = await codexFetch(`${CODEX_BASE}/responses`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(cacheKey && { session_id: cacheKey }) },
-    body: JSON.stringify(c.body),
+    body: payload,
     signal: abort.signal,
   });
   const message = { id: `msg_${randomUUID().replace(/-/g, '')}`, type: 'message', role: 'assistant', model: body.model, stop_sequence: null };
 
-  if (!body.stream) {
-    const t = translator(c.names, c.slug, () => {});
-    for await (const e of sseEvents(upstream)) t.event(e);
-    if (t.error) throw new CodexError(t.error.type === 'rate_limit_error' ? 429 : 500, t.error.message, t.error.type);
-    res.writeHead(200, { 'content-type': 'application/json' });
-    return res.end(JSON.stringify({ ...message, content: t.content, stop_reason: t.stop?.reason ?? 'end_turn', usage: t.stop?.usage ?? codexUsage() }));
-  }
-
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-  keepAlive(res);
-  // ACT: Codex reports usage only at the end; message_start carries zeros and message_delta the real numbers.
-  sse(res, 'message_start', { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: codexUsage() } });
-  const t = translator(c.names, c.slug, (event, data) => sse(res, event, data));
+  // Delay committing HTTP 200 until the first translated event: early failures retain retryable status.
+  const send = (event, data) => {
+    if (!body.stream) return;
+    if (!res.headersSent) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      keepAlive(res);
+      sse(res, 'message_start', { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: estimateUsage(bytes, sentKey) } });
+    }
+    sse(res, event, data);
+  };
+  const t = translator(c.names, c.slug, send);
   try {
     for await (const e of sseEvents(upstream)) {
       t.event(e);
       if (t.error || t.stop) break;
     }
-    if (t.error) sse(res, 'error', { type: 'error', error: t.error });
-    else if (!t.stop) sse(res, 'error', { type: 'error', error: { type: 'api_error', message: 'Codex：回复没有完整返回' } });
+    if (t.error) throw new CodexError(t.error.type === 'rate_limit_error' ? 429 : 500, t.error.message, t.error.type);
+    if (!t.stop) throw new CodexError(502, 'Codex：回复没有完整返回', 'api_error');
+    calibrateUsage(bytes, sentKey, t.stop.raw);
+    if (!body.stream) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ...message, content: t.content, stop_reason: t.stop.reason, usage: t.stop.usage }));
+    }
   } catch (err) {
-    if (!abort.signal.aborted) sse(res, 'error', { type: 'error', error: { type: 'api_error', message: `Codex：${err?.message || err}` } });
+    if (abort.signal.aborted) return;
+    if (!res.headersSent) throw err;
+    sse(res, 'error', { type: 'error', error: { type: err.type ?? 'api_error', message: err.message || 'Codex：回复中断' } });
   }
   res.end();
 }
@@ -1723,7 +1683,14 @@ function startAcp(account) {
     gone: false,
     request: (method, params) => new Promise((resolve, reject) => {
       const id = ++nextId;
-      pending.set(id, { resolve, reject });
+      if (self.gone || self.stopping) return reject(new Error('Antigravity 已断开'));
+      // A prompt can wait on Toonflow tools for minutes. Only bound ACP control operations.
+      const timer = method === 'session/prompt' ? undefined : setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Antigravity ${method} 超时`));
+      }, 45_000);
+      timer?.unref();
+      pending.set(id, { resolve, reject, timer });
       write({ jsonrpc: '2.0', id, method, params });
     }),
     respond: (id, result) => write({ jsonrpc: '2.0', id, result }),
@@ -1736,6 +1703,7 @@ function startAcp(account) {
     if (m.id != null && !m.method) {
       const p = pending.get(m.id);
       pending.delete(m.id);
+      clearTimeout(p?.timer);
       if (m.error) p?.reject(new Error(m.error.message || JSON.stringify(m.error)));
       else p?.resolve(m.result);
       return;
@@ -1750,7 +1718,7 @@ function startAcp(account) {
     self.gone = true;
     resolveClosed();
     if (acp === self) { acp = null; clearAcpIdle(); }
-    for (const p of pending.values()) p.reject(new Error(why));
+    for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error(why)); }
     pending.clear();
     for (const s of [...agySessions]) {
       if (s.client !== self) continue;
@@ -1759,6 +1727,7 @@ function startAcp(account) {
     }
   };
   self.finishGone = finishGone;
+  child.stdin.on('error', (e) => finishGone(`agy 输入管道断开：${e.message}`));
   child.on('error', (e) => finishGone(`agy 启动失败：${e.message}`));
   child.on('close', (code) => finishGone(`agy 进程已退出（${code}）`));
   return self;
@@ -1803,6 +1772,7 @@ function acquireAgyClient() {
         log(`agy account changed (${acp.account ?? 'none'} -> ${current ?? 'none'}), restarting agy`);
         if (agyActiveRequests > 0) await waitAgyRequestsIdle();
         if (acp) await stopAcp(acp, 'agy restarted after account switch');
+        agyWindows.clear();
         agyModelCache = null;
       }
     }
@@ -1963,7 +1933,7 @@ function findAgyResume(key, signatures, messages, tools, stream) {
 async function resumeAgySession({ record, count }, body, tools, signatures, client) {
   const effort = body.thinking?.type === 'disabled' ? 'low' : body.output_config?.effort;
   const session = {
-    client, key: record.key, keep: true, tools, acpId: record.acpId, mcpKey: record.mcpKey, slug: await agySlug(body.model, effort), history: signatures.slice(0, count), results: new Map(), awaiting: new Set(), calls: [],
+    client, model: body.model, key: record.key, keep: true, tools, acpId: record.acpId, mcpKey: record.mcpKey, slug: await agySlug(body.model, effort), history: signatures.slice(0, count), results: new Map(), awaiting: new Set(), calls: [],
     turn: null, prompting: false, closed: false, idleTimer: undefined, usedAt: Date.now(),
   };
   agyByKey.set(session.mcpKey, session);
@@ -1974,7 +1944,7 @@ async function resumeAgySession({ record, count }, body, tools, signatures, clie
       sessionId: session.acpId,
       cwd: AGY_WORKDIR,
       mcpServers: [{ type: 'http', name: MCP_NAME, url: `http://127.0.0.1:${PORT}/agy-mcp/${session.mcpKey}`, headers: [] }],
-      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE } } },
+      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE + (tools.length ? roundsNote : '') } } },
     });
     await client.request('session/set_model', { sessionId: session.acpId, modelId: session.slug });
   } catch (e) {
@@ -2001,6 +1971,11 @@ if (process.argv.includes('--agy-resume')) {
 }
 
 // --- Sessions
+
+const agyWindows = new Map();
+function modelWindow(id) {
+  return isCodexModel(id) ? codexContextWindow(id) : agyWindows.get(id);
+}
 
 const agySessions = new Set();
 const agyByKey = new Map(); // the /agy-mcp/<key> a session's tools are served at → session
@@ -2037,21 +2012,6 @@ function failAgyTurn(session, status, message, type) {
 // system prompt, and the prompt carries only the latest turn.
 const AGY_PROMPT_BYTES = 150 * 1024;
 
-/** A new session's opening: { history } for the system prompt ('' when it fits the prompt), { text, attachments }. */
-function agyOpening(messages) {
-  const whole = buildPrompt(messages);
-  if (messages.length < 2 || Buffer.byteLength(whole.text) <= AGY_PROMPT_BYTES) return { history: '', ...whole };
-  const attachments = [];
-  const last = messages[messages.length - 1];
-  const history = messages.slice(0, -1).map((m) => `【${m.role === 'user' ? 'user' : 'assistant'}】\n${render(m.content, attachments)}`);
-  const latest = render(last.content ?? '', attachments);
-  return {
-    history: `<conversation_history>\n${history.join('\n\n')}\n</conversation_history>`,
-    text: `<latest_${last.role}_turn>\n${latest}\n</latest_${last.role}_turn>`,
-    attachments,
-  };
-}
-
 /** ACP prompt content: the text, and images as they came (a PDF only by name: agy takes no documents). */
 function acpPrompt(text, attachments) {
   const out = [{ type: 'text', text }];
@@ -2064,7 +2024,7 @@ function acpPrompt(text, attachments) {
 async function openAgySession(key, body, tools, keep, client, history = '') {
   const effort = body.thinking?.type === 'disabled' ? 'low' : body.output_config?.effort;
   const session = {
-    client, key, keep, tools, acpId: null, mcpKey: randomUUID(), slug: await agySlug(body.model, effort), history: [], results: new Map(), awaiting: new Set(), calls: [],
+    client, model: body.model, key, keep, tools, acpId: null, mcpKey: randomUUID(), slug: await agySlug(body.model, effort), history: [], results: new Map(), awaiting: new Set(), calls: [],
     turn: null, prompting: false, closed: false, idleTimer: undefined, usedAt: Date.now(),
   };
   // agy connects to the tools while session/new is still running: a key it cannot use yet, it gives up on.
@@ -2074,7 +2034,7 @@ async function openAgySession(key, body, tools, keep, client, history = '') {
     const created = await client.request('session/new', {
       cwd: AGY_WORKDIR,
       mcpServers: tools.length ? [{ type: 'http', name: MCP_NAME, url: `http://127.0.0.1:${PORT}/agy-mcp/${session.mcpKey}`, headers: [] }] : [],
-      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE + (history ? `\n\n${history}` : '') } } },
+      _meta: { antigravity: { systemPrompt: { append: systemText(body.system) + AGY_NOTE + (tools.length ? roundsNote : '') + (history ? `\n\n${history}` : '') } } },
     });
     session.acpId = created.sessionId;
     agySessionsById.set(session.acpId, session);
@@ -2095,10 +2055,18 @@ async function openAgySession(key, body, tools, keep, client, history = '') {
 
 /** Sends one prompt; agy's reply streams in as session/update until the request returns. */
 function agyPrompt(session, content) {
+  session.contextUsed = undefined;
   session.prompting = true;
   session.client.request('session/prompt', { sessionId: session.acpId, prompt: content }).then(
     (r) => { session.prompting = false; onAgyDone(session, r); },
-    (e) => { session.prompting = false; failAgyTurn(session, 502, `Antigravity：${e.message}`); closeAgySession(session); },
+    (e) => {
+      session.prompting = false;
+      // Never replay a prompt here: a tool may already have submitted a paid job.
+      if (/quota|resource.exhausted|rate.?limit|\b429\b/i.test(e.message)) {
+        failAgyTurn(session, 429, `Antigravity 额度不足或请求过快，请检查订阅额度：${e.message}`, 'rate_limit_error');
+      } else failAgyTurn(session, 502, `Antigravity：${e.message}`);
+      closeAgySession(session);
+    },
   );
 }
 
@@ -2141,6 +2109,7 @@ function finishAgyTurn(session, stopReason, usage) {
   const { msg, res, stream } = turn;
   msg.stop_reason = stopReason;
   if (usage) msg.usage = usage;
+  if (!res.headersSent && session.contextSize) res.setHeader('x-toonflow-context-window', session.contextSize);
   if (session.contextUsed) msg.usage = { ...msg.usage, input_tokens: session.contextUsed };
   turn.emit('message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: msg.usage });
   turn.emit('message_stop', { type: 'message_stop' });
@@ -2149,7 +2118,8 @@ function finishAgyTurn(session, stopReason, usage) {
   if (msg.content.some((b) => b.type !== 'text' || b.text?.trim())) session.history.push(signature(msg));
   const called = msg.content.filter((b) => b.type === 'tool_use');
   session.awaiting = new Set(called.map((b) => b.id));
-  log(`← agy ${stopReason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s context=${session.contextUsed ?? 0}/${session.contextSize ?? '?'}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
+  session.rounds = (session.rounds ?? 0) + 1;
+  log(`← agy round=${session.rounds} ${stopReason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s context=${session.contextUsed ?? 0}/${session.contextSize ?? '?'}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
   if (stream) res.end();
   else {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -2168,8 +2138,11 @@ function onAgyUpdate(session, u) {
   // ACP's usage_update: `used` is the context agy holds now, `size` its window (as yonyou-claude-web reads it). This,
   // not the per-prompt sum, is what the caller compacts by.
   if (u.sessionUpdate === 'usage_update') {
-    if (typeof u.used === 'number' && u.used > 0) session.contextUsed = u.used;
-    if (typeof u.size === 'number' && u.size > 0) session.contextSize = u.size;
+    if (Number.isSafeInteger(u.used) && u.used >= 0) session.contextUsed = u.used;
+    if (Number.isSafeInteger(u.size) && u.size > 0) {
+      session.contextSize = u.size;
+      agyWindows.set(session.model, u.size);
+    }
     return;
   }
   if (u.sessionUpdate !== 'agent_message_chunk' || u.content?.type !== 'text' || !u.content.text) return;
@@ -2197,13 +2170,13 @@ function onAgyPermission(client, session, rpcId, params) {
     const server = String(raw.ServerName ?? raw.serverName ?? '');
     if (server === MCP_NAME || server.startsWith(`${MCP_NAME}_`)) tool = session?.tools.find((t) => t.name === (raw.ToolName ?? raw.toolName))?.name ?? null;
     args = raw.Arguments ?? raw.arguments ?? {};
-    if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = null; } }
   } else if (name.startsWith(AGY_MCP_PREFIX)) {
     // `mcp_tf_<tool>`, or `mcp_tf_<hash>_<tool>` when another conversation in the same agy process has a `tf` too.
     const rest = name.slice(AGY_MCP_PREFIX.length);
     tool = session?.tools.map((t) => t.name).filter((t) => rest === t || rest.endsWith(`_${t}`)).sort((a, b) => b.length - a.length)[0] ?? null;
   }
-  if (!session || session.closed || !tool || !allow) {
+  if (!session || session.closed || !tool || !allow || !args || typeof args !== 'object' || Array.isArray(args)) {
     log(`  ↳ agy 想用 ${name || '未知工具'}，已拒绝`);
     if (session) session.refused = [...(session.refused ?? []), name || 'tool'];
     return client.respond(rpcId, { outcome: deny ? { outcome: 'selected', optionId: deny.optionId } : { outcome: 'cancelled' } });
@@ -2291,7 +2264,7 @@ function agyToolServer(session) {
   });
   mcp.server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
-    const i = session.calls.findIndex((c) => c.name === name);
+    const i = approvedCallIndex(session.calls, name, request.params.arguments);
     if (i < 0) return { content: [{ type: 'text', text: `Tool ${name} was not approved` }], isError: true };
     const [call] = session.calls.splice(i, 1);
     return toolResult(session, call.id).promise;
@@ -2327,10 +2300,10 @@ async function handleAgyMessages(res, body) {
   const client = await acquireAgyClient();
   try {
     const stream = body.stream === true;
-    const tools = Array.isArray(body.tools) ? body.tools.filter((t) => t && t.name && !t.type?.startsWith?.('web_')) : [];
+    const tools = bridgeTools(body.tools);
     const messages = body.messages || [];
     const signatures = messages.map(signature);
-    const key = hash(JSON.stringify(['agy', body.model, systemText(body.system), tools, body.thinking?.type, body.output_config?.effort]));
+    const key = hash(JSON.stringify(['agy', client.account, body.model, systemText(body.system), tools, body.thinking?.type, body.output_config?.effort]));
     let session;
     let next;
     for (const candidate of agySessions) {
@@ -2355,9 +2328,12 @@ async function handleAgyMessages(res, body) {
     }
     log(`→ ${body.model} msgs=${messages.length} tools=${tools.length} stream=${stream} ${resumed ? '接回会话' : session ? '续接会话' : '新建会话'}`);
     // Tool-less and non-streaming requests are one-off calls (titles, summaries), not a conversation to keep.
-    const opening = session ? undefined : agyOpening(messages);
+    const opening = session ? undefined : buildPrompt(messages, AGY_PROMPT_BYTES);
     const target = session ?? await openAgySession(key, body, tools, stream && tools.length > 0, client, opening.history);
     if (!session) log(`  ↳ agy ${target.slug}${opening.history ? `（对话记录 ${Math.round(Buffer.byteLength(opening.history) / 1024)} KB，放进系统提示）` : ''}`);
+    if (res.destroyed) { closeAgySession(target); return; }
+    const window = target.contextSize ?? agyWindows.get(body.model);
+    if (window) res.setHeader('x-toonflow-context-window', window);
     await new Promise((resolve) => {
       const turn = agyTurn(res, stream, body.model, resolve);
       target.turn = turn;
@@ -2415,7 +2391,7 @@ const server = http.createServer((req, res) => {
       // Claude Code asks for a count now and then (before compacting); an estimate answers without a call.
       if (codexRoute[2]) {
         res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ input_tokens: Math.ceil(JSON.stringify(body).length / 4) }));
+        return res.end(JSON.stringify({ input_tokens: codexCountTokens(body) }));
       }
       codexMessages(req, res, body, codexRoute[1]).catch((err) => {
         if (err?.name !== 'AbortError') log(`! ${err?.message || err}`);
@@ -2441,6 +2417,22 @@ const server = http.createServer((req, res) => {
     });
   }
   // What this computer can run, for Toonflow's settings: no model call, only which programs and sign-ins are there.
+  if (req.method === 'GET' && path === '/context-windows') {
+    const windows = Object.fromEntries(agyWindows);
+    for (const model of codexModelCache?.list ?? localCodexModels()) {
+      const id = CODEX_PREFIX + model.slug;
+      windows[id] = effectiveWindow(model);
+    }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ windows }));
+  }
+  if (req.method === 'GET' && path === '/quota') {
+    readQuota({ codexFetch, agyPath, account: readCodexAuth()?.tokens?.account_id }).then((quota) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(quota));
+    }).catch(() => apiError(res, 503, '暂时无法查询订阅额度'));
+    return;
+  }
   if (req.method === 'GET' && path === '/status') {
     refindClaudeCode();
     geminiReady().then(({ loggedIn, ready, problem }) => {
@@ -2469,7 +2461,7 @@ const server = http.createServer((req, res) => {
         ...agy.map((m) => [AGY_PREFIX + m.slug, `Antigravity ${m.name}`]),
       ];
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ data: models.map(([id, display_name]) => ({ id, type: 'model', display_name, created_at: '2026-01-01T00:00:00Z' })), has_more: false, first_id: models[0]?.[0], last_id: models.at(-1)?.[0] }));
+      res.end(JSON.stringify({ data: models.map(([id, display_name]) => ({ id, type: 'model', display_name, inputTokenLimit: modelWindow(id), created_at: '2026-01-01T00:00:00Z' })), has_more: false, first_id: models[0]?.[0], last_id: models.at(-1)?.[0] }));
     });
     return;
   }
@@ -2477,7 +2469,7 @@ const server = http.createServer((req, res) => {
   readJson(req, res, (body) => {
     if (path.endsWith('/count_tokens')) {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ input_tokens: Math.ceil(JSON.stringify(body).length / 3) }));
+      res.end(JSON.stringify({ input_tokens: isCodexModel(body.model) ? codexCountTokens(body) : Math.ceil(JSON.stringify(body).length / 3) }));
       return;
     }
     (isAgyModel(body.model) ? handleAgyMessages(res, body) : handleMessages(res, body)).catch((err) => apiError(res, 500, String(err?.message || err)));
