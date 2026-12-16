@@ -1,0 +1,127 @@
+// 注入发布包页面的最前面：补启动参数、放入场景文件，并用 BroadcastChannel 和节点通信（嵌入框架与独立窗口共用）。
+(() => {
+  const session = new URLSearchParams(location.search).get("session");
+  if (!session) return;
+  const root = "/tmp/toonflow";
+  const channel = new BroadcastChannel(`toonflowBlender:${session}`);
+  const send = (type, data = {}) => channel.postMessage({ from: "blender", type, ...data });
+  if (!crossOriginIsolated || !navigator.gpu) {
+    window.stop();
+    send("unsupported", { reason: crossOriginIsolated ? "webgpu" : "isolation" });
+    return;
+  }
+  const style = document.createElement("style");
+  style.textContent = "#splash{opacity:0!important;pointer-events:none!important}.credit-badge{display:none!important}html,body{background:#303030!important}";
+  document.documentElement.append(style);
+
+  let module;
+  let dirty = false;
+  let nextId = 0;
+  const pending = new Map();
+  const bridge = fetch("bridge.py").then(response => { if (!response.ok) throw new Error("命令桥加载失败"); return response.text(); });
+  const scene = new Promise(resolve => channel.addEventListener("message", ({ data }) => { if (data?.type === "init") resolve(data.scene); }));
+
+  function call(name, args = {}) {
+    const id = String(++nextId).padStart(8, "0");
+    return new Promise(resolve => {
+      pending.set(id, resolve);
+      module.FS.writeFile(`${root}/in/${id}.json`, JSON.stringify({ id, name, args }));
+    });
+  }
+  async function ready({ fonts, ...info }) {
+    if (fonts.length) {
+      const files = {};
+      await Promise.all(fonts.map(async (path, index) => {
+        const response = await fetch(`fonts/${encodeURIComponent(path.split(/[\\/]/).pop())}`).catch(() => undefined);
+        if (!response?.ok) return;
+        files[path] = `${root}/font${index}`;
+        module.FS.writeFile(files[path], new Uint8Array(await response.arrayBuffer()));
+      }));
+      const reply = await call("loadFonts", { files });
+      if (!reply.ok) console.warn("场景字体未载入：", reply.error);
+    }
+    send("ready", info);
+  }
+  function receive(line) {
+    const [, kind, value] = /^(\w+) ?(.*)$/.exec(line) ?? [];
+    if (kind === "reply") {
+      const path = `${root}/out/${value}.json`;
+      const reply = JSON.parse(new TextDecoder().decode(new Uint8Array(module.FS.readFile(path))));
+      module.FS.unlink(path);
+      const file = reply.result?.file;
+      if (file) {
+        // 复制出共享内存，才能经频道发送。
+        reply.bytes = new Uint8Array(module.FS.readFile(file)).buffer;
+        module.FS.unlink(file);
+        delete reply.result.file;
+      }
+      pending.get(value)?.(reply);
+      pending.delete(value);
+    } else if (kind === "ready") void ready(JSON.parse(value));
+    else if (kind === "dirty") send("dirty", { dirty: dirty = value === "1" });
+    else if (kind === "userSaved") send("userSaved");
+  }
+  channel.addEventListener("message", async ({ data }) => {
+    if (data?.type === "close") {
+      // 节点已断开，这里再编辑也存不回去：关掉独立窗口；浏览器不允许关闭时清空页面并说明。
+      dirty = false;
+      channel.close();
+      window.close();
+      setTimeout(() => { document.open(); document.write("<p style='font:16px sans-serif;text-align:center;margin-top:40vh;color:#ccc'>Blender 已关闭，可以关掉这个窗口。</p><style>html{background:#303030}</style>"); document.close(); }, 300);
+      return;
+    }
+    if (data?.type !== "call") return;
+    try { send("reply", { id: data.id, ...await call(data.name, data.args) }); }
+    catch (error) { send("reply", { id: data.id, ok: false, error: String(error?.message ?? error) }); }
+  });
+
+  let startup;
+  // 发布包把 Module 挂在 window 上；截住它来写入启动文件并读取输出。
+  Object.defineProperty(window, "Module", {
+    configurable: true,
+    get: () => module,
+    set(value) {
+      module = value;
+      const { onRuntimeInitialized, print, onAbort } = value;
+      value.onRuntimeInitialized = () => {
+        onRuntimeInitialized();
+        for (const path of ["/tmp", root]) try { value.FS.mkdir(path); } catch { /* 已存在 */ }
+        value.FS.writeFile(`${root}/bridge.py`, startup.bridge);
+        if (startup.scene) value.FS.writeFile(`${root}/scene.blend`, new Uint8Array(startup.scene));
+      };
+      value.print = line => {
+        const at = line.indexOf("TOONFLOW>");
+        // 打不开启动文件或用户在菜单里退出时，Blender 只打印这一行，页面不会关闭。
+        if (line.trim() === "Blender quit") send("quit");
+        if (at < 0) return print(line);
+        receive(line.slice(at + 9));
+      };
+      value.onAbort = reason => { onAbort?.(reason); send("failed", { message: String(reason) }); };
+    },
+  });
+
+  Promise.all([bridge, scene]).then(([source, file]) => {
+    startup = { bridge: source, scene: file };
+    window.__BARGS = ["--disable-autoexec", ...(file ? [`${root}/scene.blend`] : []), "--python", `${root}/bridge.py`];
+    const timer = setInterval(() => {
+      const shell = document.getElementById("splash-shell");
+      const button = document.getElementById("start-btn");
+      const percent = document.getElementById("progress-percent")?.textContent;
+      const status = document.getElementById("splash-status")?.textContent;
+      send("progress", { percent, status });
+      if (shell?.dataset.phase !== "ready") return;
+      if (button.disabled) {
+        const accept = document.getElementById("gpu-ack");
+        if (accept && !accept.checked) accept.click();
+        else if (!document.getElementById("gpu-warning")?.hidden) { clearInterval(timer); send("failed", { message: "没有可用的 WebGPU 显卡，请开启浏览器的硬件加速" }); }
+        return;
+      }
+      clearInterval(timer);
+      button.click();
+    }, 200);
+  }).catch(error => send("failed", { message: String(error?.message ?? error) }));
+  addEventListener("error", event => { if (!module?.calledRun && event.message) send("failed", { message: event.message }); });
+  addEventListener("beforeunload", event => { if (dirty) event.preventDefault(); });
+  addEventListener("pagehide", () => send("closed"));
+  send("hello");
+})();

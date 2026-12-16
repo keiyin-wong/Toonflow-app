@@ -1,4 +1,5 @@
 import * as assets from "@/utils/assets";
+import * as blender from "@/utils/blender";
 import * as browser from "@/utils/browser";
 import * as singleAgent from "@/utils/singleAgent";
 import * as desktop from "@/utils/desktop";
@@ -45,6 +46,7 @@ import * as pluginServer from "@/utils/pluginServer";
 
 export default {
   assets,
+  blender,
   browser,
   singleAgent,
   desktop,

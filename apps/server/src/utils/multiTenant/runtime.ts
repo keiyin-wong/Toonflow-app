@@ -15,7 +15,7 @@ type Runtime = { started: boolean; server?: Server; sockets: Set<Socket>; queue:
 const runtimes = new WeakMap<Application, Runtime>();
 const userRoutes = new Set(["register", "login", "session", "logout", "host"].map(name => `/api/multitenant/user/${name}`));
 const controlRoutes = new Set(["status", "setup", "login", "logout", "state", "enabled", "registration", "hostsession"].map(name => `/api/multitenant/${name}`));
-const userReadRoutes = new Set(["/api/ai/models", "/api/ai/media/models", "/api/multitenant/user/balance", "/api/nodes/get", "/api/nodes/files", "/api/ext/list", "/api/ext/read", "/api/tools/get"]);
+const userReadRoutes = new Set(["/api/ai/models", "/api/ai/media/models", "/api/multitenant/user/balance", "/api/nodes/get", "/api/nodes/files", "/api/ext/list", "/api/ext/read", "/api/tools/get", "/api/blender/status"]);
 const modelWriteRoutes = new Set(["/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
 const communityReads = new Set(["getAdvertisements", "getExploreProjects", "getExploreProject", "getExploreProcess", "getExploreDownload", "getSponsorList"]
   .map(name => `/api/channel/community/${name.toLowerCase()}`));
@@ -171,7 +171,8 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   const settingsRoute = path === "/api/settings/get" && req.method === "GET" || path === "/api/settings/save" && req.method === "PUT";
   const pluginServiceRoute = req.method === "POST" && ["/api/pluginserver/connect", "/api/pluginserver/message"].includes(path)
     || req.method === "GET" && path === "/api/pluginserver/events";
-  if (fileRoute || settingsRoute || pluginServiceRoute || req.method === "GET" && userReadRoutes.has(path)
+  const blenderAppRoute = req.method === "GET" && path.startsWith("/api/blender/app/");
+  if (fileRoute || settingsRoute || pluginServiceRoute || blenderAppRoute || req.method === "GET" && userReadRoutes.has(path)
     || req.method === "POST" && modelWriteRoutes.has(path) || communityReads.has(path) && ["GET", "POST"].includes(req.method)) return runWithIdentity(user, next);
   throw Object.assign(new Error("当前账号尚未开放此功能"), { status: 403 });
 }

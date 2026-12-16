@@ -30,6 +30,8 @@ function inferredMediaType(file: File) {
 export function getCanvasFileType(file: Pick<File, "name" | "type">) {
   const fileType = getMediaMimeType(file);
   const extension = file.name.split(".").pop()!.toLowerCase();
+  // .blend1、.blend2 是 Blender 保存时留下的上一版备份，内容与 .blend 相同格式。
+  if (/^blend\d*$/.test(extension)) return { mimeType: "application/x-blender", kind: "blender", type: "remote-blenderNode" };
   const mimeType = !fileType || fileType === "application/octet-stream" ? fileMimeTypes[extension] ?? fileType : fileType;
   const kind = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : mimeType.startsWith("video/") ? "video"
     : mimeType.startsWith("text/") || /^application\/(json|xml|javascript|x-ndjson)$/.test(mimeType) ? "text" : undefined;
@@ -110,7 +112,10 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       if (!availableNodes.some(node => node.type === type)) throw new Error(`${file.name}：请先安装并启用对应的基础节点`);
       let output: NodeOutput | undefined;
       let textSnapshot: string | undefined;
-      if (kind === "text") {
+      if (kind === "blender") {
+        const uploaded = copiedPath = await uploadNodeFile(files, id, file);
+        await files.rename(uploaded, copiedPath = `assets/${id}/scene.blend`).catch(error => { copiedPath = uploaded; throw error; });
+      } else if (kind === "text") {
         textSnapshot = await file.text();
       } else {
         copiedPath = await uploadNodeFile(files, id, file);
@@ -118,7 +123,8 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       }
       signal.throwIfAborted();
       flow.addNodes({ id, type, position: { x: position.x + index * 32, y: position.y + index * 32 },
-        data: kind === "text" ? { label: file.name, textSnapshot } : { label: file.name, outputs: { [kind]: output } } });
+        data: kind === "blender" ? { label: file.name.replace(/\.blend\d*$/i, ""), blender: { owner: id, path: copiedPath } }
+          : kind === "text" ? { label: file.name, textSnapshot } : { label: file.name, outputs: { [kind]: output } } });
       importedIds.push(id);
     } catch (error) {
       if (copiedPath) await files.remove(copiedPath).catch(showError);

@@ -1,0 +1,67 @@
+<template></template>
+
+<script setup lang="ts">
+// 开启 MCP 时才挂载，卸载即注销函数；工具划分参照社区 blender-mcp。
+import { nodeTools, z } from "@toonflow/nodes-scaffold/runtime";
+
+export type ExportFormat = "blend" | "glb" | "fbx" | "obj" | "stl";
+const props = defineProps<{
+  call: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  execute: (code: string) => Promise<Record<string, unknown>>;
+  look: (view: "camera" | "viewport", maxSize: number) => Promise<Record<string, unknown>>;
+  save: () => Promise<Record<string, unknown>>;
+  exportImage: () => Promise<Record<string, unknown>>;
+  exportVideo: (range: { start?: number; end?: number }, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  exportModel: (format: ExportFormat) => Promise<Record<string, unknown>>;
+}>();
+const empty = z.strictObject({});
+
+nodeTools.register({
+  name: "getSceneInfo",
+  description: "读取本节点 Blender 场景：物体名称、类型、世界位置、尺寸，材质，活动摄像机，帧范围与帧率，分辨率，渲染引擎。Blender 没开时会自动以小窗启动（约 10 秒）。修改场景前先调用。",
+  parameters: empty,
+  execute: () => props.call("sceneInfo"),
+});
+nodeTools.register({
+  name: "getObjectInfo",
+  description: "读取一个物体的详细信息：变换、世界包围盒、材质、修改器、网格数量、摄像机参数、是否有动画。",
+  parameters: z.strictObject({ name: z.string().min(1).describe("物体名称，来自 getSceneInfo") }),
+  execute: ({ name }) => props.call("objectInfo", { name }),
+});
+nodeTools.register({
+  name: "executeCode",
+  description: "在本节点的 Blender（5.3，网页版）里执行 Python，可用完整 bpy：建模、材质、灯光、摄像机、关键帧动画与运镜。用 print 返回需要的数据；分小步执行，改完用 look 查看画面。Z 轴向上，单位米。按类型而不是名称查找着色器节点。网页版不能联网、不能启动进程，文件只能写到 /tmp。成功后自动存盘并更新节点画面。",
+  parameters: z.strictObject({ code: z.string().min(1).max(200000).describe("Python 代码，已导入 bpy") }),
+  execute: ({ code }) => props.execute(code),
+});
+nodeTools.register({
+  name: "look",
+  description: "查看当前画面，返回图片的工作区相对路径，用 read 工具读取该图片。camera 是活动摄像机画面，viewport 是用户当前视角。",
+  parameters: z.strictObject({ view: z.enum(["camera", "viewport"]).default("camera"), maxSize: z.number().int().min(128).max(1920).default(960) }),
+  execute: ({ view, maxSize }) => props.look(view, maxSize),
+});
+nodeTools.register({
+  name: "saveScene",
+  description: "立即把场景保存为节点的 .blend 文件，并更新节点画面。",
+  parameters: empty,
+  execute: () => props.save(),
+});
+nodeTools.register({
+  name: "exportImage",
+  description: "把活动摄像机画面输出到节点的图片端口，供下游图片、视频生成节点使用。输出的是视口画面；网页版的 EEVEE 渲染结果不准确，需要正式渲染时请用户用本机 Blender 打开。",
+  parameters: empty,
+  execute: () => props.exportImage(),
+});
+nodeTools.register({
+  name: "exportVideo",
+  description: "按活动摄像机逐帧输出运镜 MP4 到节点的视频端口。默认使用场景帧范围，每帧约 0.2 秒；单次最多等 120 秒，超过 400 帧请分段。",
+  parameters: z.strictObject({ start: z.number().int().optional().describe("起始帧"), end: z.number().int().optional().describe("结束帧，含") }),
+  execute: (range, { signal }) => props.exportVideo(range, signal),
+});
+nodeTools.register({
+  name: "exportModel",
+  description: "把场景导出为模型文件写入工作区，返回相对路径。",
+  parameters: z.strictObject({ format: z.enum(["blend", "glb", "fbx", "obj", "stl"]) }),
+  execute: ({ format }) => props.exportModel(format),
+});
+</script>
