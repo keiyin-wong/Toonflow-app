@@ -512,8 +512,8 @@ const CODEX_SIG = 'codex:';
 const CODEX_TOKEN = randomUUID(); // what Claude Code presents to /codex-anthropic; new at every start
 const CODEX_BASE = 'https://chatgpt.com/backend-api/codex';
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'; // the Codex CLI's, used when auth.json does not name one
-const CODEX_CLIENT_VERSION = '0.165.0';
-const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const CODEX_CLIENT_VERSION = '0.178.0'; // the models list hides a model from older clients (gpt-6.3-astra needs 0.178)
+const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const codexAuthFile = () => join(process.env.CODEX_HOME || join(os.homedir(), '.codex'), 'auth.json');
 
 function isCodexModel(model) { return typeof model === 'string' && model.startsWith(CODEX_PREFIX); }
@@ -659,6 +659,15 @@ async function codexModelList() {
   const list = localCodexModels().filter(m => m.visibility !== 'hide');
   codexModelCache = { account, until: Date.now() + 60_000, list };
   return list;
+}
+
+/** The effort to send: the one asked when the model has it, else the nearest lower one it has (max → xhigh on models
+ *  before gpt-6.3), else the model's default. */
+function codexEffort(model, asked) {
+  const levels = (model?.supported_reasoning_levels ?? []).map((l) => l.effort);
+  if (!CODEX_EFFORTS.includes(asked)) return model?.default_reasoning_level;
+  if (!levels.length || levels.includes(asked)) return asked;
+  return CODEX_EFFORTS.slice(0, CODEX_EFFORTS.indexOf(asked)).reverse().find((e) => levels.includes(e)) ?? model.default_reasoning_level;
 }
 
 // --- Responses events → Anthropic message and events
@@ -811,7 +820,7 @@ async function* sseEvents(res) {
 
 async function codexMessages(req, res, body, asked) {
   const slug = codexSlug(body.model);
-  const effort = CODEX_EFFORTS.includes(asked) ? asked : (await codexModelList()).find((m) => m.slug === slug)?.default_reasoning_level;
+  const effort = codexEffort((await codexModelList()).find((m) => m.slug === slug), asked);
   // Subagents share a session id; include their opening message to separate their caches.
   const session = String(req.headers['x-claude-code-session-id'] ?? '') || (typeof body.metadata?.user_id === 'string' ? body.metadata.user_id : '');
   const cacheKey = codexCacheKey(session, body);
