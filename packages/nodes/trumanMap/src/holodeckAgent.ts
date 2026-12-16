@@ -26,6 +26,7 @@ import type { PerformancePreviewParams } from "./sceneObservation";
 import { describeStage, diagnoseWalk, planStageActs, resolveStageRef, stageLabels, stageVerbNames, type StageActInput } from "./stageDirector";
 import { editProgramShots, parseFilmFormat, parsePace, performanceBeats, planExplicitShots, planPerformanceCoverage, stagePoseAt, tidyShotOverlaps } from "./stageShots";
 import type { StageGeometry } from "./stageSeats";
+import { stageActors, stageCamera, stageFraming, stageInfo, stageMeasure, stageSegments, type StageRef, type StageTimeline } from "./stageTimeline";
 
 // ACT: 成片段带上镜号（和时间轴成片行、导出的镜头表同一套编号）和这一段对应的镜头段id、备注：用户说“第5镜改成特写”时直接按number找到cameraId+shotId改。
 function numberedProgram(cameras: readonly SceneCamera[], seconds: number, objects: readonly SceneObject[] = [], routes?: ReadonlyMap<string, readonly { x: number; z: number }[]>, poseAt?: (objectId: string, time: number) => { x: number; z: number } | undefined) {
@@ -75,6 +76,8 @@ type DraftOptions = {
   rehearse?: (document: SceneDocument, params: { trackIds?: string[]; maxSeconds?: number }, signal?: AbortSignal) => Promise<unknown>;
   /** 表演联系表：按成片时间取几帧真实画面拼成一张图（无界面时不给）。 */
   preview?: (document: SceneDocument, params: PerformancePreviewParams, signal?: AbortSignal) => Promise<HolodeckObservation>;
+  /** 数值查询的时间线：按成片时间烘焙人、骨骼和机位（无界面时不给）。 */
+  stageTimeline?: (document: SceneDocument, signal?: AbortSignal) => Promise<StageTimeline>;
   validateAsset?: (asset: SceneAsset, signal?: AbortSignal) => Promise<void>;
   onPreviewDocument?: (document: SceneDocument) => void;
   loadAssets?: (signal?: AbortSignal) => Promise<SceneAsset[]>;
@@ -250,6 +253,28 @@ export const holodeckSchemas = {
     frames: z.number().int().min(2).max(12).optional().describe("均匀取几帧，默认9"),
     times: z.array(z.number().finite().min(0).max(3600)).min(1).max(12).optional().describe("指定成片秒数（如[2,2.5,3]细看一个动作）；给了就不按frames均匀取"),
     view: z.enum(["camera", "overview"]).optional().describe("camera=当时在拍的机位（默认，没有镜头的时段自动俯瞰）；overview=全部从人群上方俯瞰，看走位"),
+  }),
+  stageInfo: z.strictObject({}),
+  stageSegments: z.strictObject({
+    who: z.array(z.string().trim().min(1).max(160)).min(1).max(40).optional().describe("只查这些人（名字或id）；不给查全部"),
+    all: z.boolean().optional().describe("true=列出每一段；默认只列有问题的段"),
+  }),
+  stageActors: z.strictObject({
+    who: z.array(z.string().trim().min(1).max(160)).min(1).max(8).describe("人或道具的名字/id"),
+    times: z.array(z.number().finite().min(0).max(3600)).min(1).max(40).optional().describe("成片秒数；不给就按from/to/every取"),
+    from: z.number().finite().min(0).max(3600).optional(), to: z.number().finite().min(0).max(3600).optional(),
+    every: z.number().finite().min(0.1).max(600).optional().describe("间隔秒数，最多40个时刻"),
+    joints: z.array(z.string().trim().min(1).max(40)).max(24).optional().describe("骨骼名（见stageInfo.joints）；默认头、双手、双脚"),
+  }),
+  stageMeasure: z.strictObject({
+    a: z.union([z.string().trim().min(1).max(200), z.tuple([z.number().finite(), z.number().finite(), z.number().finite()])]).describe("“人名.骨骼”、人名、物体名或[x,y,z]"),
+    b: z.union([z.string().trim().min(1).max(200), z.tuple([z.number().finite(), z.number().finite(), z.number().finite()])]),
+    from: z.number().finite().min(0).max(3600).optional(), to: z.number().finite().min(0).max(3600).optional(),
+  }),
+  stageCamera: z.strictObject({ shots: z.array(z.number().int().min(1).max(999)).min(1).max(64).optional().describe("镜号；不给查全部") }),
+  stageFraming: z.strictObject({
+    shots: z.array(z.number().int().min(1).max(999)).min(1).max(64).optional().describe("镜号；不给查全部"),
+    who: z.array(z.string().trim().min(1).max(160)).min(1).max(20).optional().describe("只看这些人"),
   }),
   worldRehearse: z.strictObject({ trackIds: z.array(identifier).min(1).max(240).optional(), maxSeconds: z.number().finite().min(0.1).max(120).optional() }),
   worldPerformanceRemove: z.strictObject({ ids: z.array(identifier).min(1).max(240) }),
@@ -1314,7 +1339,50 @@ export function createHolodeckDraft(options: DraftOptions) {
     return images.length ? { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...images], details: summary } : summary;
   });
 
-  const previewTools = stagePreview ? [stagePreview] : [];
+  // ACT: 数值查询：时间线按草稿修订缓存，同一修订里各查询共用一次烘焙；草稿一改就重烘。
+  let bakedTimeline: { revision: string; value: Promise<StageTimeline> } | undefined;
+  function stageTimeline(signal?: AbortSignal) {
+    const current = revision();
+    if (bakedTimeline?.revision !== current) {
+      const value = options.stageTimeline!(clone(validateSnapshot(draft)), signal);
+      bakedTimeline = { revision: current, value };
+      value.catch(() => { if (bakedTimeline?.value === value) bakedTimeline = undefined; });
+    }
+    return bakedTimeline.value;
+  }
+  function stageSubjectId(text: string) {
+    const object = resolveStageRef(draft, text, { labels: stageLabels(draft) });
+    if (!object) throw new Error(`场景里没有“${text}”，先用stageInfo看名字`);
+    return object.id;
+  }
+  const stageJoints = new Set<string>([...personBoneNames, "head", "center", "feet"]);
+  function stageRef(value: string | [number, number, number], timeline: StageTimeline): StageRef {
+    if (Array.isArray(value)) return { kind: "point", at: value, label: `[${value.join(",")}]` };
+    const dot = value.lastIndexOf(".");
+    const joint = dot > 0 ? value.slice(dot + 1) : "";
+    if (stageJoints.has(joint)) return { kind: "subject", id: stageSubjectId(value.slice(0, dot)), joint, label: value };
+    const id = stageSubjectId(value);
+    return timeline.subjects.some(subject => subject.id === id) ? { kind: "subject", id, label: value } : { kind: "object", id, label: value };
+  }
+  const stageQueryNote = "只读，不改场景；数字来自按成片时间每0.1秒定位演绎的时间线，草稿不变时多次查询共用同一份。";
+  const stageQueryTools = options.stageTimeline ? [
+    tool("stageInfo", "数值查询第一步：列出成片时长、镜头（镜号和起止秒数）、人和道具的名字、可查的骨骼名、场景物体名、每条动线有几段。后面的stage*查询照这里的名字填。" + stageQueryNote, holodeckSchemas.stageInfo, async (_params, signal) => stageInfo(await stageTimeline(signal))),
+    tool("stageSegments", "查走位速度：每段的直线距离、导航后实际路线长度、设定速度、按路线实际播放的速度，以及时间线实测的出发、到达和速度；绕路、比设定快、超过冲刺、走不到都会列出。排完走位、改过速度后用它核对。" + stageQueryNote, holodeckSchemas.stageSegments, async ({ who, all }, signal) => {
+      const timeline = await stageTimeline(signal);
+      return stageSegments(timeline, { trackIds: who?.map(stageSubjectId), all });
+    }),
+    tool("stageActors", "查某几个人在某些时刻的位置、朝向、水平速度和骨骼世界坐标（米）。" + stageQueryNote, holodeckSchemas.stageActors, async ({ who, ...rest }, signal) => {
+      const timeline = await stageTimeline(signal);
+      return stageActors(timeline, who.map(stageSubjectId), rest);
+    }),
+    tool("stageMeasure", "量两点之间的距离随时间的变化（如“小明.rightHand”到“手机”、“小红.leftFoot”到“地板”），返回最小、最大值和出现的时刻；一端是物体时按包围盒算，负数=穿进去多深。查手有没有够到东西、坐下有没有悬空或陷进去。" + stageQueryNote, holodeckSchemas.stageMeasure, async ({ a, b, from, to }, signal) => {
+      const timeline = await stageTimeline(signal);
+      return stageMeasure(timeline, stageRef(a, timeline), stageRef(b, timeline), { from, to });
+    }),
+    tool("stageCamera", "查镜头：每一镜实际的机位、看向、焦距范围、最快移动和摇镜速度，机位有没有在墙或家具里；相邻两镜有没有越轴（两人左右对调）、是不是角度和景别都太接近（跳切）。" + stageQueryNote, holodeckSchemas.stageCamera, async ({ shots }, signal) => stageCamera(await stageTimeline(signal), shots)),
+    tool("stageFraming", "查画面里的人：每一镜里每个人在画面中的时间比例、占画面高度、离边缘多近，什么时候出画（往哪边）、什么时候脸被东西挡住。" + stageQueryNote, holodeckSchemas.stageFraming, async ({ shots, who }, signal) => stageFraming(await stageTimeline(signal), shots, who?.map(stageSubjectId))),
+  ] : [];
+  const previewTools = [...stageQueryTools, ...(stagePreview ? [stagePreview] : [])];
   const tools = lifeOnly ? [stageRead, stageAct, stageShots, ...previewTools, worldRead, worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, ...(worldRehearse ? [worldRehearse] : []), ...helpers, batch] : [worldRead, ...(mode === "scene" ? [stageRead, stageAct, stageShots, ...previewTools] : []), worldSubmit, worldPropose, worldObserve, worldCheck, ...(mode === "scene" ? [worldEditAnimation, worldAnimate, worldPerform, worldPerformanceRemove, worldCameras, worldLifeConfigure, ...(worldRehearse ? [worldRehearse] : [])] : []), worldImportAsset, ...helpers, batch];
   batchTargets = new Map(tools.filter(item => item.name !== "batch").map(item => [item.name, item]));
   // 自带Agent不给分开的提交/观察/核对三步（worldSubmit一次做完），也不给只为兼容旧存档的worldPerform（参数表一万多字，弱模型容易误用）；外部宿主的公开工具仍用完整tools。
@@ -1371,7 +1439,7 @@ const stageSkillInstruction = (briefAttached: boolean) => `## 演绎和镜头（
    stageAct：actions每条一个动作 {who:"谁", do:"动作词", to:"去哪/对谁（名字或[x,z]）", line:"台词"}；默认一条做完再做下一条，同时发生的那条写with:true；场景里没有的角色先放进cast新建（群演写role:"群演"）。
    动作词：走到 跑到 冲到 蹲行到 飞身到 开到 离开 绕圈 绕圈跑｜交谈｜坐下 起身 站着 蹲下 跪下 倒地 抱臂 看向 停下｜挥手 招手 鞠躬 抱拳 点头 摇头 指向 出拳 举手 捂脸 耸肩 开枪｜拾取 伸手 推 起跳 翻滚 攀爬 吃喝 开箱 干活｜起火 冒烟 爆炸（who写物体名）。“停下”在同一次里接在这个人别的动作后面=停住；单独一条=清掉他原来的全部动作。绕着东西转用“绕圈”（to写绕着什么），不要用一串“跑到”凑。用户要胶囊人就给capsule:true；已在场的角色直接用名字，不另起名字新建。
    stageShots：一键分镜 {auto:{who:["甲","乙"], script:"甲：台词\\n乙：台词"}}（两人正反打、三人以上群戏）；逐个镜头 shots:[{who:"甲", size:"近景", angle:"仰拍", side:"过肩:乙", move:"推", seconds:3}]；改第N镜 edit:[{shot:3,size:"特写"}]、[{shot:5,remove:true}]、[{shot:2,seconds:4}]；format:"竖屏"；clear:true先清空旧镜头。
-3. 工具列表里有stagePreview时，stageAct/stageShots的结果回来后调用一次stagePreview看表演联系表（几个时刻的真实画面）：人出画、被挡住、朝向反了、穿墙穿人、走位或动作和用户说的不一样，就改了再看，次数不限，镜头多时分段给times，保证每个镜头都看到过、问题都改完再交差。用户或分镜表写明的景别、角度是要求：画面有问题先改机位方向(side)、角度、时间和人的站位，不要把特写、近景改成中景、全景来凑；实在拍不成，照写的景别留着，在总结里说明哪一镜为什么没达到；要细看某个动作就给times（如[4,4.5,5]），看走位用view:"overview"。用户只是提问或只改镜头参数这种小事时不用看。
+3. 工具列表里有stageInfo等数值查询时，排完先查数字再看图：stageSegments查走位速度和绕路，stageFraming查出画和脸被挡，stageCamera查穿墙、越轴、跳切，stageMeasure查手到物体、脚到座面的距离；按数字改完，最后用stagePreview看一次构图。工具列表里有stagePreview时，stageAct/stageShots的结果回来后调用一次stagePreview看表演联系表（几个时刻的真实画面）：人出画、被挡住、朝向反了、穿墙穿人、走位或动作和用户说的不一样，就改了再看，次数不限，镜头多时分段给times，保证每个镜头都看到过、问题都改完再交差。用户或分镜表写明的景别、角度是要求：画面有问题先改机位方向(side)、角度、时间和人的站位，不要把特写、近景改成中景、全景来凑；实在拍不成，照写的景别留着，在总结里说明哪一镜为什么没达到；要细看某个动作就给times（如[4,4.5,5]），看走位用view:"overview"。用户只是提问或只改镜头参数这种小事时不用看。
 4. 用户在旁边看着你一步步做：每次调用工具前先写一句中文说这一步要做什么、为什么（如“第11镜人倒在地上出画了，改成侧面低机位再看”“第2到5镜看过没问题，接着看第6到9镜”）；看到工具结果后用一两句告诉用户做了什么（看过联系表就说画面里看到了什么、要改什么），不贴JSON、ID、坐标。
 - 工具返回skipped或notes时，按原因改参数再调用一次；没做成的不要说做成了。思考保持简短。
 - 运镜少而准：用户要“戏剧性、紧张”也主要靠景别和切镜节奏（大全景交代→近景、特写给关键动作），环绕、倾斜、手持、变焦一场合计最多用两次；人在跑动时用跟拍或固定机位，关键动作（抢到、开枪、倒地）用稳定的中景、近景，每镜至少1.5秒。以上只是没写景别时的默认；按分镜表做时，每一镜的景别、角度、时长照分镜表逐镜填进shots，不用auto一键分镜。用户嫌镜头晕、看不清时去掉这些花样。

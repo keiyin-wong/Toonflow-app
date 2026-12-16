@@ -3718,6 +3718,30 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
       ready: () => !pendingLoads.size,
     };
   }
+  // ACT: 数值查询（stage*工具）烘焙时间线用：当前时刻每个主体的根位置、朝向、包围盒和骨骼世界坐标（只读，不改场景）。
+  function sampleStageSubjects(ids: readonly string[], bones: ReadonlySet<string>) {
+    const point = new Vector3(), facing = new Vector3(), rotation = new Quaternion();
+    return ids.flatMap(id => {
+      const found = subjectGroup(id);
+      if (!found) return [];
+      const { group } = found;
+      group.updateWorldMatrix(true, true);
+      const box = new Box3().setFromObject(group);
+      const joints: Record<string, [number, number, number]> = {};
+      group.traverse(node => { if (node.type === "Bone" && bones.has(node.name) && !joints[node.name]) { node.getWorldPosition(point); joints[node.name] = [point.x, point.y, point.z]; } });
+      group.getWorldPosition(point);
+      facing.set(0, 0, 1).applyQuaternion(group.getWorldQuaternion(rotation));
+      return [{ id, position: [point.x, point.y, point.z] as [number, number, number], heading: MathUtils.radToDeg(Math.atan2(facing.x, facing.z)), box: box.isEmpty() ? undefined : [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] as const, joints }];
+    });
+  }
+  /** 和场景里画的动线同一份：每条轨道的路径点、每段导航后的实际路线（走不到时 blocked 是卡住的点）。 */
+  function getStageRoutes() {
+    const raw = getPerformanceTracks(document.life, document.objects, document.objectGroups);
+    const tracks = overlayTracks();
+    const walks = routeWalks(tracks);
+    // track 是原始轨道（用时、速度从它读）；points 是片段展开后的路径点，walk 与 points 一一对应。
+    return tracks.map((track, index) => ({ track: raw[index] ?? track, points: track.points, walk: walks.get(track.id) }));
+  }
   function sightBlocked(from: Vector3Value, to: Vector3Value, ignore: readonly string[] = []) {
     const origin = toVector(from), direction = toVector(to).sub(origin);
     const far = direction.length();
@@ -4933,7 +4957,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     setCamerasVisible, setCameraEditing, setCameraPose, getCameraPose, getProgramCameraId, setViewfinder, setMonitor, setFilmPreview, getFilmRange, getWorldSeconds, setCameraShotSelection, setCameraPathDrawing, pickTrackPoint, setCameraAnchorSelection, groundHeightAt, pickSceneObject, sightBlocked, surfaceColorAt, getSubjectPosition: resolveSubject,
     getWorldHour,
     getWorldTime,
-    seekPerformance, settleClock, restartPerformance, createStageProbe,
+    seekPerformance, settleClock, restartPerformance, createStageProbe, sampleStageSubjects, getStageRoutes, getFilmAspect: viewportFilmAspect,
     setWorldTimePreview,
     markWorldTimeJump: () => { worldLifeClockJump = true; },
     getLifeTime: () => worldLife.getTime(),

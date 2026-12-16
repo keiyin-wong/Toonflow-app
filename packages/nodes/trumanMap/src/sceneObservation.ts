@@ -3,6 +3,7 @@ import type { SceneAsset, SceneDocument, Vector3Value } from "./sceneDocument";
 import type { AgentToolResult } from "./singleAgent";
 import { filmAspect, getCameraFov, getCameraShotAt, getProgramSegments, numberProgramSegments, type CameraFraming } from "./cameraDocument";
 import { composeImageGrid } from "./exportBundle";
+import { bakeStageTimeline } from "./stageTimeline";
 const isPerson = (shape?: string) => /person/i.test(shape ?? "");
 
 export type PerformancePreviewParams = { frames?: number; times?: number[]; view?: "camera" | "overview" };
@@ -74,6 +75,8 @@ export function createSceneObserver(loadModel: (asset: SceneAsset) => Promise<Ar
     inspect: (document: SceneDocument, operationSignal?: AbortSignal) => read(document, operationSignal, value => value.getLifePlanningContext()),
     observe: (document: SceneDocument, operationSignal?: AbortSignal) => read(document, operationSignal, (value, operation) => captureObservation(value, document, operation)),
     preview: (document: SceneDocument, params: PerformancePreviewParams, operationSignal?: AbortSignal) => read(document, operationSignal, (value, operation) => capturePerformanceSheet(value, document, params, operation), true),
+    // 烘焙会拖动演绎时间，和联系表一样用完释放视口。
+    timeline: (document: SceneDocument, operationSignal?: AbortSignal) => read(document, operationSignal, (value, operation) => bakeStageTimeline(value, document, operation), true),
     dispose,
   };
 }

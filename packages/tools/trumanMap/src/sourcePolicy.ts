@@ -36,7 +36,7 @@ const helperOptions: Record<string, { index: number; fields: readonly string[] }
 const boundedHelpers = new Set([...Object.keys(helperSegments), ...Object.keys(helperOptions)]);
 const typedArrays = new Set(["Float32Array", "Float64Array", "Uint8Array", "Uint16Array", "Uint32Array", "Int8Array", "Int16Array", "Int32Array"]);
 const pureGlobals = new Set(["undefined", "Infinity", "NaN", "Number", "String", "Boolean", ...typedArrays]);
-const allowedNodes = new Set(["Program", "VariableDeclaration", "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "BlockStatement", "ReturnStatement", "ExpressionStatement", "IfStatement", "ForStatement", "BreakStatement", "ContinueStatement", "EmptyStatement", "Literal", "Identifier", "ArrayExpression", "ObjectExpression", "Property", "RestElement", "SpreadElement", "ArrayPattern", "ObjectPattern", "AssignmentPattern", "CallExpression", "NewExpression", "MemberExpression", "ChainExpression", "UnaryExpression", "BinaryExpression", "LogicalExpression", "ConditionalExpression", "AssignmentExpression", "UpdateExpression", "SequenceExpression", "TemplateLiteral", "TemplateElement", "AwaitExpression"]);
+const allowedNodes = new Set(["Program", "VariableDeclaration", "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "BlockStatement", "ReturnStatement", "ExpressionStatement", "IfStatement", "ForStatement", "ForOfStatement", "BreakStatement", "ContinueStatement", "EmptyStatement", "Literal", "Identifier", "ArrayExpression", "ObjectExpression", "Property", "RestElement", "SpreadElement", "ArrayPattern", "ObjectPattern", "AssignmentPattern", "CallExpression", "NewExpression", "MemberExpression", "ChainExpression", "UnaryExpression", "BinaryExpression", "LogicalExpression", "ConditionalExpression", "AssignmentExpression", "UpdateExpression", "SequenceExpression", "TemplateLiteral", "TemplateElement", "AwaitExpression"]);
 
 function isNode(value: unknown): value is AstNode {
   return !!value && typeof value === "object" && typeof (value as AstNode).type === "string";
@@ -97,7 +97,7 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
       collect(value.body, body, depth + 1);
       return;
     }
-    if (value.type === "BlockStatement" || value.type === "ForStatement") scope = { parent: scope, functionScope: false, declarations: new Set() };
+    if (value.type === "BlockStatement" || value.type === "ForStatement" || value.type === "ForOfStatement") scope = { parent: scope, functionScope: false, declarations: new Set() };
     scopes.set(value, scope);
     if (value.type === "VariableDeclaration") {
       let target = scope;
@@ -125,7 +125,6 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
     return undefined;
   }
   collect(tree, rootScope);
-  const loops: { name: string; scope: LexicalScope }[] = [];
   const visit = (node: AstNode, parent?: AstNode, key?: string): void => {
     const scope = scopes.get(node)!;
     if (node.type === "Identifier") {
@@ -152,7 +151,7 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
       const target = (node.left ?? node.argument) as AstNode;
       const name = rootName(target);
       const binding = name && resolveBinding(scope, name);
-      if (!binding || loops.some(loop => loop.name === name && loop.scope === binding)) throw new Error("只能修改当前可见本地变量，循环计数器不能在循环体中重写");
+      if (!binding) throw new Error("只能修改当前可见本地变量");
     }
     if (node.type === "CallExpression" && (node.callee as AstNode).type === "Identifier") {
       const name = String((node.callee as AstNode).name);
@@ -200,24 +199,42 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
         }
       }
     }
-    if (node.type === "ForStatement") {
-      const init = node.init as AstNode;
-      const declaration = init?.type === "VariableDeclaration" ? (init.declarations as AstNode[])[0] : undefined;
-      const variable = declaration?.id as AstNode | undefined;
-      const initial = declaration?.init as AstNode | undefined;
-      const test = node.test as AstNode;
-      const update = node.update as AstNode;
-      if (!variable || variable.type !== "Identifier" || initial?.type !== "Literal" || initial.value !== 0 || test?.type !== "BinaryExpression" || test.operator !== "<" || (test.left as AstNode).name !== variable.name || (test.right as AstNode).type !== "Literal" || !Number.isInteger((test.right as AstNode).value) || Number((test.right as AstNode).value) < 0 || Number((test.right as AstNode).value) > 512 || update?.type !== "UpdateExpression" || update.operator !== "++" || (update.argument as AstNode).name !== variable.name || loops.length >= 2) throw new Error("循环仅支持最多两层 for (let i = 0; i < 固定整数≤512; i++)");
-      visit(init, node, "init"); visit(test, node, "test"); visit(update, node, "update");
-      loops.push({ name: String(variable.name), scope: resolveBinding(scope, String(variable.name))! });
-      visit(node.body as AstNode, node, "body");
-      loops.pop();
-      return;
-    }
+    // 循环次数不在源码里限制：求值子进程有 45 s 期限和 512 MiB 堆上限，面数和 GLB 大小另有上限。
+    if (node.type === "ForOfStatement" && ((node.left as AstNode).type !== "VariableDeclaration" || node.await)) throw new Error("for...of 只支持 for (const x of 数组) 这种声明新变量的写法");
     for (const [childKey, child] of Object.entries(node)) {
       if (isNode(child)) visit(child, node, childKey);
       else if (Array.isArray(child)) child.forEach(item => { if (isNode(item)) visit(item, node, childKey); });
     }
   };
   visit(tree);
+}
+
+function walkOutsideFunctions(node: unknown, visit: (node: AstNode) => void): void {
+  if (Array.isArray(node)) { node.forEach(item => walkOutsideFunctions(item, visit)); return; }
+  if (!isNode(node)) return;
+  visit(node);
+  if (["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)) return;
+  for (const [key, child] of Object.entries(node)) if (!["start", "end", "type"].includes(key)) walkOutsideFunctions(child, visit);
+}
+
+// Kiln 要求源码定义 build() 并由它返回根节点；AI 常把建模代码直接写在最外层再 return。
+// 只在最外层确有 return 且没有声明 build 时包装，meta 声明留在外层，用到 await 时包成 async。
+export function wrapLooseSource(code: string): { code: string; wrapped: boolean } {
+  try { parse(code, { ecmaVersion: 2022, sourceType: "script" }); return { code, wrapped: false }; } catch { /* 下面尝试按函数体解析 */ }
+  let tree: AstNode;
+  try { tree = parse(code, { ecmaVersion: 2022, sourceType: "script", allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true }) as unknown as AstNode; }
+  catch { return { code, wrapped: false }; }
+  const body = tree.body as AstNode[];
+  const declares = (statement: AstNode, name: string) => statement.type === "FunctionDeclaration" ? (statement.id as AstNode).name === name
+    : statement.type === "VariableDeclaration" && (statement.declarations as AstNode[]).some(item => (item.id as AstNode).type === "Identifier" && (item.id as AstNode).name === name);
+  if (body.some(statement => declares(statement, "build"))) return { code, wrapped: false };
+  let topReturn = false, topAwait = false;
+  walkOutsideFunctions(body, node => { if (node.type === "ReturnStatement") topReturn = true; if (node.type === "AwaitExpression") topAwait = true; });
+  if (!topReturn) return { code, wrapped: false };
+  const hoisted = body.filter(statement => statement.type === "VariableDeclaration" && (statement.declarations as AstNode[]).length === 1 && declares(statement, "meta"));
+  let inner = "", cursor = 0;
+  for (const statement of hoisted) { inner += code.slice(cursor, statement.start); cursor = statement.end; }
+  inner += code.slice(cursor);
+  const outer = hoisted.map(statement => code.slice(statement.start, statement.end)).join("\n");
+  return { code: `${outer ? `${outer}\n` : ""}${topAwait ? "async " : ""}function build() {\n${inner.trim()}\n}\n`, wrapped: true };
 }

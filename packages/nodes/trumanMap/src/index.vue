@@ -603,6 +603,11 @@ function makeWorldDraft(scene: SceneDocument, assets: SceneAsset[], context: Wor
       await validateLoadedFiles(value, operationSignal);
       return observer.preview(value, params, operationSignal);
     },
+    stageTimeline: async (value, signal) => {
+      const operationSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      await validateLoadedFiles(value, operationSignal);
+      return observer.timeline(value, operationSignal);
+    },
   }); } catch (error) { observer.dispose(); throw error; }
   return Object.assign(draft, {
     dispose: () => observer.dispose(),

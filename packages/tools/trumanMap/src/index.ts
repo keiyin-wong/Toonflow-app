@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ToolContext, ToolDefinition, ToolPlugin } from "@toonflow/tools-scaffold/runtime";
 import { evaluateKiln, getKilnRuntime, prepareKiln, type KilnHost, type KilnRenderResult } from "./kilnRuntime";
-import { validateSourcePolicy } from "./sourcePolicy";
+import { validateSourcePolicy, wrapLooseSource } from "./sourcePolicy";
 
 const operationNames = ["kiln_discover", "kiln_validate", "kiln_source", "kiln_edit", "kiln_render", "kiln_inspect", "kiln_screenshot_animation", "kiln_view_interior"] as const;
 const sourcePrefix = "assets/trumanMap/kiln/source";
@@ -11,6 +11,7 @@ const deliveriesPrefix = "assets/trumanMap/kiln/deliveries";
 const sourcePattern = /^assets\/trumanMap\/kiln\/source\/program([a-f0-9]{64})\.mjs$/;
 const referencePattern = /^sha256:([a-f0-9]{64})$/;
 const toolInput = z.strictObject({ name: z.enum(["schemas", ...operationNames]), args: z.record(z.string(), z.json()).default({}) });
+const sourceRules = "源码写法：定义 function build() { const root = createRoot('名称'); ...; return root; }（可加 const meta = { name }；用到 await 时写 async function build）；最外层直接 return 会被自动包进 build。可用 for (let i = 0; i < n; i++) 和 for (const x of 数组)，次数不限，但整次构建限 45 s、512 MiB；没有 while、for...in、class、正则、import/export；THREE 和 Math 只能写成 THREE.Xxx、Math.xxx。";
 const exportInput = z.strictObject({ programRef: z.string().regex(referencePattern), name: z.string().trim().min(1).max(160).optional(), programId: z.uuid().optional() });
 
 function textResult(value: unknown) {
@@ -136,12 +137,12 @@ const plugin: ToolPlugin = {
         const activeHost = await getHost();
         signal?.throwIfAborted();
         const tools = activeHost.defs.filter(def => def.name === "kiln_discover" || def.name === "kiln_render").map(def => ({ name: def.name, parameters: z.toJSONSchema(def.inputSchema as z.ZodType) }));
-        return textResult({ ready: true, engine: "@instruktlabs/kiln", version: "1.6.0", tools, evaluator: "AST allowlist + cancellable Node subprocess", renderer: "cpu-raster", limits: { sourceBytes: 65536, triangles: 50000, glbBytes: 16777216, deadlineMs: 45000, nodeHeapMiB: 512 }, systemSandbox: false });
+        return textResult({ ready: true, engine: "@instruktlabs/kiln", version: "1.6.0", tools, evaluator: "AST allowlist + cancellable Node subprocess", renderer: "cpu-raster", limits: { sourceBytes: 65536, triangles: 50000, glbBytes: 16777216, deadlineMs: 45000, nodeHeapMiB: 512 }, sourceRules, systemSandbox: false });
       },
     }, {
       name: "kilnTool",
       label: "Holodeck / Kiln 官方建模工具",
-      description: "调用官方 Kiln 1.6.0 的真实工具定义与实现。name=schemas,args={} 返回各官方工具完整输入结构；kiln_discover 查询真实 API/示例/限制。先发送 code 到 kiln_validate 或 kiln_render，保留返回 programRef，用 kiln_source 阅读真实源码、kiln_edit 精确改动、kiln_render/inspect 获取真实多视图图片与诊断。图片会直接返回给模型；CPU 图只用于几何审查。programRef 的源码在工作区不可变保存，跨对话仍可用。纯 Kiln kit 与安全 THREE 能力可用，禁止主机 I/O、动态代码及反射。",
+      description: "调用官方 Kiln 1.6.0 的真实工具定义与实现。name=schemas,args={} 返回各官方工具完整输入结构；kiln_discover 查询真实 API/示例/限制。先发送 code 到 kiln_validate 或 kiln_render，保留返回 programRef，用 kiln_source 阅读真实源码、kiln_edit 精确改动、kiln_render/inspect 获取真实多视图图片与诊断。图片会直接返回给模型；CPU 图只用于几何审查。programRef 的源码在工作区不可变保存，跨对话仍可用。纯 Kiln kit 与安全 THREE 能力可用，禁止主机 I/O、动态代码及反射。" + sourceRules,
       parameters: z.toJSONSchema(toolInput),
       executionMode: "sequential",
       async execute(_id, raw, signal) {
@@ -151,6 +152,8 @@ const plugin: ToolPlugin = {
         const activeHost = await getHost();
         signal?.throwIfAborted();
         if (input.name === "schemas") return textResult({ tools: activeHost.defs.filter(def => operationNames.includes(def.name as typeof operationNames[number])).map(def => ({ name: def.name, description: def.description, parameters: z.toJSONSchema(def.inputSchema as z.ZodType) })) });
+        const loose = typeof input.args.code === "string" ? wrapLooseSource(input.args.code) : undefined;
+        if (loose?.wrapped) input.args.code = loose.code;
         const result = await activeHost.callTool(input.name, input.args, { signal: signal ?? new AbortController().signal });
         signal?.throwIfAborted();
         if (result.isError) throw new Error(result.content.filter(part => part.type === "text").map(part => (part as { text: string }).text).join("\n") || "Kiln 工具未完成，请根据错误修订源码");
@@ -165,7 +168,8 @@ const plugin: ToolPlugin = {
             if (artifact && receipt.ok !== false && hash === artifact.rendered.artifactGlbSha256) artifact.reviewed = true;
           }
         }
-        return { content, details: { engine: "@instruktlabs/kiln", version: "1.6.0", tool: input.name } };
+        if (loose?.wrapped) content.unshift({ type: "text", text: "源码最外层有 return，已自动包进 function build() {...}；programRef 对应包装后的源码，以后请直接这样写。" });
+        return { content, details: { engine: "@instruktlabs/kiln", version: "1.6.0", tool: input.name, ...(loose?.wrapped ? { wrappedBuild: true } : {}) } };
       },
     }, {
       name: "kilnExport",
