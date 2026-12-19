@@ -15,6 +15,7 @@ const props = defineProps<{
   exportModel: (format: ExportFormat, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   exportStatus: (jobId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   cancelExport: (jobId: string) => Record<string, unknown>;
+  loadScene: (path: string) => Promise<Record<string, unknown>>;
 }>();
 const jobNote = "导出在后台进行，最多等 90 秒：完成时直接返回结果；没完成时返回 status: running 和 jobId，再用 getExportStatus 等待，不要重复导出。同一时间只能有一个导出。";
 const empty = z.strictObject({});
@@ -42,6 +43,12 @@ nodeTools.register({
   description: "查看当前画面，返回图片的工作区相对路径，用 read 工具读取该图片。camera 是活动摄像机画面，viewport 是用户当前视角。",
   parameters: z.strictObject({ view: z.enum(["camera", "viewport"]).default("camera"), maxSize: z.number().int().min(128).max(1920).default(960) }),
   execute: ({ view, maxSize }) => props.look(view, maxSize),
+});
+nodeTools.register({
+  name: "loadScene",
+  description: "用工作区里的 .blend 替换本节点场景（复制一份，原文件不变），未保存的改动会丢弃。用来从基础场景或上一段的 Blender 节点接着做：先对来源节点调用 saveScene，再用 getCanvasNodes 读取来源节点的 data.blender.path（形如 assets/<节点ID>/scene.blend）传入。",
+  parameters: z.strictObject({ path: z.string().min(1).describe("工作区相对路径，.blend 文件") }),
+  execute: ({ path }) => props.loadScene(path),
 });
 nodeTools.register({
   name: "saveScene",

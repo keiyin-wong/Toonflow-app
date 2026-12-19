@@ -26,7 +26,7 @@
     </div>
     <input ref="fileInput" class="fileInput" type="file" accept=".blend,.blend1,.blend2,.blend3" aria-label="选择 .blend 文件" @change="importScene" />
   </nodeSkeleton>
-  <mcpTools v-if="mcpEnabled" :call="callTool" :execute="executeCode" :look="look" :save="saveFromTool" :exportImage="exportImage" :exportVideo="exportVideoJob" :exportModel="exportModelJob" :exportStatus="exportStatus" :cancelExport="cancelExport" />
+  <mcpTools v-if="mcpEnabled" :call="callTool" :execute="executeCode" :look="look" :save="saveFromTool" :exportImage="exportImage" :exportVideo="exportVideoJob" :exportModel="exportModelJob" :exportStatus="exportStatus" :cancelExport="cancelExport" :loadScene="loadScene" />
   <teleport to="body">
     <section v-if="view" class="blenderEditor" :class="{ mini: view === 'mini' }" aria-label="Blender 编辑器" @keydown.stop @wheel.stop @contextmenu.stop>
       <header class="editorHeader">
@@ -540,14 +540,31 @@ async function openInDesktop() {
   });
 }
 
+/** 未压缩的 .blend 以 BLENDER 开头，压缩保存的是 zstd 或旧版 gzip。 */
+function isBlend(head: Uint8Array) {
+  return new TextDecoder().decode(head.subarray(0, 7)) === "BLENDER" || (head[0] === 0x28 && head[1] === 0xb5) || (head[0] === 0x1f && head[1] === 0x8b);
+}
+
+/** Agent 用：把工作区里的 .blend（通常是另一个 Blender 节点的场景）复制为本节点场景，原文件不受影响。 */
+async function loadScene(path: string) {
+  if (path === scenePath) throw new Error("这就是本节点自己的场景文件");
+  if (busy.value) throw new Error(`节点正在${workText.value}，稍后再试`);
+  if ([...exportJobs.values()].some(job => job.status === "running")) throw new Error("导出进行中，完成或取消后再替换场景");
+  const content = await files.getWorkspaceFiles().read(path) as ArrayBuffer;
+  if (!isBlend(new Uint8Array(content.slice(0, 7)))) throw new Error(`${path} 不是有效的 .blend 文件`);
+  await adopted;
+  // 替换整个场景，编辑器里未保存的改动一并放弃。
+  session?.close();
+  await writeScene(content);
+  return { path: scenePath, bytes: content.byteLength, source: path };
+}
+
 async function importScene(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  // 未压缩的 .blend 以 BLENDER 开头，压缩保存的是 zstd 或旧版 gzip。
-  const head = new Uint8Array(await file.slice(0, 7).arrayBuffer());
-  if (new TextDecoder().decode(head) !== "BLENDER" && !(head[0] === 0x28 && head[1] === 0xb5) && !(head[0] === 0x1f && head[1] === 0x8b)) {
+  if (!isBlend(new Uint8Array(await file.slice(0, 7).arrayBuffer()))) {
     errorMessage.value = "这不是有效的 .blend 文件";
     return;
   }

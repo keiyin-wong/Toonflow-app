@@ -73,6 +73,7 @@
 | [videoPromptCraft](knowledge/videoPromptCraft.md) | 首帧、首尾帧、多参模式的动态/镜头/声音/引用结构与模型模板 | `data/modelPrompt/video/` 下通用首尾帧、通用多参、Wan 2.6、Seedance 2 四份文档，结合所选风格 `art_storyboard_video.md` |
 | [h3PromptBase](knowledge/h3PromptBase.md)、[h3PromptReference](knowledge/h3PromptReference.md) | MiniMax H3 官方视频提示词格式（T2VA / I2VA / FL2VA / L2VA / Ref2VA），由 videoPromptCraft 的 H3 模板引用 | 不是 v1.1.8 原有；2026-11-17 用户加入，按 MiniMax 官方指南原文复制 |
 | [happywanPe](knowledge/happywanPe.md) | HappyWan 官方 happywan-pe Skill 正文（四段式、素材绑定、声音与时间、交付前检查），由 videoPromptCraft 的 HappyWan 模板引用 | 不是 v1.1.8 原有；2026-12-15 用户加入，按官方 Skill 原文复制 |
+| [blenderPrevis](blenderPrevis.md) | 用内置 Blender 节点做白模：每个场景一份基础场景，每个片段复制后做走位、分镜摄像机与镜头标识，导出无标识无字幕的白模视频作为视频参考 | 不是 v1.1.8 原有；2026-12-19 用户加入，仅在用户要求时执行 |
 | [shotCraft](knowledge/shotCraft.md) 的“镜头功能、视线与节奏”，[directorPlan](directorPlan.md) 的本集锚点 | 镜头功能分类、每镜三项任务、运镜挂在剧情变化上、单一视线落点、节奏阶梯与爆发前停顿、Murch 六原则与剪切方式、五个锚点 | 不是 v1.1.8 原有；2026-11-22 用户加入，改写自 visual-skills（Serge Shima，github.com/smixs/visual-skills，CC BY 4.0）的 `video/references/dramaturgy.md`、`role-modes.md`，已改为只用剧本已有内容、不删不并已确认镜头 |
 
 实际加载链路也已核对：
