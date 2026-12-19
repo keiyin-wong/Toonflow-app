@@ -12,8 +12,11 @@ const props = defineProps<{
   save: () => Promise<Record<string, unknown>>;
   exportImage: () => Promise<Record<string, unknown>>;
   exportVideo: (range: { start?: number; end?: number }, signal?: AbortSignal) => Promise<Record<string, unknown>>;
-  exportModel: (format: ExportFormat) => Promise<Record<string, unknown>>;
+  exportModel: (format: ExportFormat, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  exportStatus: (jobId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  cancelExport: (jobId: string) => Record<string, unknown>;
 }>();
+const jobNote = "导出在后台进行，最多等 90 秒：完成时直接返回结果；没完成时返回 status: running 和 jobId，再用 getExportStatus 等待，不要重复导出。同一时间只能有一个导出。";
 const empty = z.strictObject({});
 
 nodeTools.register({
@@ -54,14 +57,26 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "exportVideo",
-  description: "按活动摄像机逐帧输出运镜 MP4 到节点的视频端口。默认使用场景帧范围，每帧约 0.2 秒；单次最多等 120 秒，超过 400 帧请分段。",
+  description: `按活动摄像机逐帧输出运镜 MP4 到节点的视频端口。默认使用场景帧范围，每帧约 0.2 秒。${jobNote}`,
   parameters: z.strictObject({ start: z.number().int().optional().describe("起始帧"), end: z.number().int().optional().describe("结束帧，含") }),
   execute: (range, { signal }) => props.exportVideo(range, signal),
 });
 nodeTools.register({
   name: "exportModel",
-  description: "把场景导出为模型文件写入工作区，返回相对路径。",
+  description: `把场景导出为模型文件写入工作区，完成后返回相对路径。${jobNote}`,
   parameters: z.strictObject({ format: z.enum(["blend", "glb", "fbx", "obj", "stl"]) }),
-  execute: ({ format }) => props.exportModel(format),
+  execute: ({ format }, { signal }) => props.exportModel(format, signal),
+});
+nodeTools.register({
+  name: "getExportStatus",
+  description: "等待 exportVideo / exportModel 的后台导出，最多等 90 秒。完成时返回与导出相同的结果（path 等），失败时返回 error，仍在进行时返回 status: running 和进度 progress（0-100），可再次调用继续等。",
+  parameters: z.strictObject({ jobId: z.string().min(1).describe("导出返回的 jobId") }),
+  execute: ({ jobId }, { signal }) => props.exportStatus(jobId, signal),
+});
+nodeTools.register({
+  name: "cancelExport",
+  description: "取消进行中的后台导出。",
+  parameters: z.strictObject({ jobId: z.string().min(1).describe("导出返回的 jobId") }),
+  execute: ({ jobId }) => props.cancelExport(jobId),
 });
 </script>

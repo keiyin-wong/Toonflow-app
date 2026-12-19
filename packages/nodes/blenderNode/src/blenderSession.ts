@@ -60,14 +60,15 @@ export function createSession(version: string, scene: ArrayBuffer | undefined, e
     url: `/api/blender/app/${version}/?session=${id}`,
     get running() { return running; },
     close,
+    /** timeout 为 0 时不限时，用于大场景导出这类耗时不定的操作；Blender 关闭时仍会结束等待。 */
     call<T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}, timeout = 60000) {
       if (!running) return Promise.reject(new Error("Blender 尚未就绪"));
       return new Promise<BlenderReply<T>>((resolve, reject) => {
         const callId = crypto.randomUUID();
-        const timer = setTimeout(() => {
+        const timer = timeout > 0 ? setTimeout(() => {
           pending.delete(callId);
           reject(new Error("Blender 没有及时响应，请确认页面在前台显示后重试"));
-        }, timeout);
+        }, timeout) : undefined;
         pending.set(callId, {
           resolve: value => { clearTimeout(timer); resolve(value as BlenderReply<T>); },
           reject: error => { clearTimeout(timer); reject(error); },

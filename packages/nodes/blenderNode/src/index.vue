@@ -26,7 +26,7 @@
     </div>
     <input ref="fileInput" class="fileInput" type="file" accept=".blend,.blend1,.blend2,.blend3" aria-label="选择 .blend 文件" @change="importScene" />
   </nodeSkeleton>
-  <mcpTools v-if="mcpEnabled" :call="callTool" :execute="executeCode" :look="look" :save="saveFromTool" :exportImage="exportImage" :exportVideo="exportVideo" :exportModel="exportModel" />
+  <mcpTools v-if="mcpEnabled" :call="callTool" :execute="executeCode" :look="look" :save="saveFromTool" :exportImage="exportImage" :exportVideo="exportVideoJob" :exportModel="exportModelJob" :exportStatus="exportStatus" :cancelExport="cancelExport" />
   <teleport to="body">
     <section v-if="view" class="blenderEditor" :class="{ mini: view === 'mini' }" aria-label="Blender 编辑器" @keydown.stop @wheel.stop @contextmenu.stop>
       <header class="editorHeader">
@@ -320,7 +320,7 @@ async function exportImage(): Promise<Record<string, unknown>> {
   return { path: await setImage(bytes!, "image/png"), width: result.width, height: result.height };
 }
 
-async function exportVideo(range: { start?: number; end?: number } = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
+async function exportVideo(range: { start?: number; end?: number } = {}, signal?: AbortSignal, onProgress?: (percent: number) => void): Promise<Record<string, unknown>> {
   await start("mini");
   const controller = exportController.value = new AbortController();
   const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -335,7 +335,9 @@ async function exportVideo(range: { start?: number; end?: number } = {}, signal?
     for (let frame = first; frame <= last; frame += 8) {
       stop.throwIfAborted();
       parts.push((await callSession("frames", { start: frame, count: Math.min(8, last - frame + 1) }, 300000)).bytes!);
-      if (text) workText.value = `正在输出运镜 ${Math.round((frame - first) / total * 100)}%`;
+      const percent = Math.round((Math.min(frame + 8, last + 1) - first) / total * 90);
+      onProgress?.(percent);
+      if (text) workText.value = `正在输出运镜 ${percent}%`;
     }
     source = await uploadNodeFile(workspace, id, new File(parts, "frames.mjpeg"));
     const path = `assets/${id}/${crypto.randomUUID()}.mp4`;
@@ -359,12 +361,76 @@ async function readModel(format: ExportFormat) {
   // 没有打开编辑器时，.blend 就是磁盘上的场景文件（可能是桌面版刚保存的）。
   if (format === "blend" && !session?.running && state.value.path) { await adopted; return files.getWorkspaceFiles().read(scenePath); }
   await start("mini");
-  return (await callSession(format === "blend" ? "save" : "export", format === "blend" ? {} : { kind: format }, 300000)).bytes!;
+  // 大场景（内嵌贴图的 FBX 等）可能要几分钟，不设上限；Blender 关闭时会结束等待。
+  return (await callSession(format === "blend" ? "save" : "export", format === "blend" ? {} : { kind: format }, 0)).bytes!;
 }
 
 async function exportModel(format: ExportFormat): Promise<Record<string, unknown>> {
   const content = await readModel(format);
   return { path: await uploadNodeFile(files.getWorkspaceFiles(), id, new File([content], `scene.${format}`)), bytes: content.byteLength };
+}
+
+// ACT: Agent 调用节点函数最长等 120 秒，长导出改成后台任务：先等一段，没完成就返回 jobId，再用 getExportStatus 取结果。
+type ExportJob = {
+  id: string; kind: "video" | "model"; status: "running" | "done" | "error" | "cancelled"; progress: number; startedAt: number;
+  controller: AbortController; done: Promise<void>; result?: Record<string, unknown>; error?: string;
+};
+const exportJobs = new Map<string, ExportJob>();
+const jobWait = 90000;
+
+function jobInfo(job: ExportJob): Record<string, unknown> {
+  const base = { jobId: job.id, kind: job.kind, status: job.status, progress: job.progress, elapsedSeconds: Math.round((Date.now() - job.startedAt) / 1000) };
+  if (job.status === "done") return { ...base, ...job.result };
+  if (job.status !== "running") return { ...base, error: job.error };
+  return { ...base, hint: "仍在后台导出。用 getExportStatus 传入 jobId 继续等待结果，不要重新调用导出" };
+}
+
+function waitJob(job: ExportJob, signal?: AbortSignal) {
+  // 调用方超时或取消只结束这次等待，导出继续进行。
+  return new Promise<Record<string, unknown>>(resolve => {
+    const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", finish); resolve(jobInfo(job)); };
+    const timer = setTimeout(finish, jobWait);
+    signal?.addEventListener("abort", finish, { once: true });
+    void job.done.then(finish);
+  });
+}
+
+function startJob(kind: ExportJob["kind"], task: (job: ExportJob) => Promise<Record<string, unknown>>) {
+  const running = [...exportJobs.values()].find(job => job.status === "running");
+  if (running) throw new Error(`已有导出在进行（jobId ${running.id}，${running.progress}%），用 getExportStatus 等待结果，或 cancelExport 取消后再导出`);
+  const job: ExportJob = { id: crypto.randomUUID().slice(0, 8), kind, status: "running", progress: 0, startedAt: Date.now(), controller: new AbortController(), done: Promise.resolve() };
+  const aborted = new Promise<never>((_resolve, reject) => job.controller.signal.addEventListener("abort", () => reject(job.controller.signal.reason), { once: true }));
+  job.done = Promise.race([task(job), aborted]).then(result => {
+    Object.assign(job, { status: "done", progress: 100, result });
+  }, error => {
+    Object.assign(job, { status: job.controller.signal.aborted ? "cancelled" : "error", error: readError(error) });
+  });
+  exportJobs.set(job.id, job);
+  // 只保留最近几次的结果。
+  for (const old of [...exportJobs.values()].filter(item => item.status !== "running").slice(0, -5)) exportJobs.delete(old.id);
+  return job;
+}
+
+function exportVideoJob(range: { start?: number; end?: number }, signal?: AbortSignal) {
+  const job = startJob("video", current => exportVideo(range, current.controller.signal, percent => { current.progress = percent; }));
+  return waitJob(job, signal);
+}
+
+function exportModelJob(format: ExportFormat, signal?: AbortSignal) {
+  return waitJob(startJob("model", () => exportModel(format)), signal);
+}
+
+function exportStatus(jobId: string, signal?: AbortSignal) {
+  const job = exportJobs.get(jobId);
+  if (!job) throw new Error(`没有这个导出任务：${jobId}（节点重新加载后任务会丢失，请重新导出）`);
+  return job.status === "running" ? waitJob(job, signal) : Promise.resolve(jobInfo(job));
+}
+
+function cancelExport(jobId: string) {
+  const job = exportJobs.get(jobId);
+  if (!job) throw new Error(`没有这个导出任务：${jobId}`);
+  if (job.status === "running") job.controller.abort(new Error("已取消导出"));
+  return jobInfo(job);
 }
 
 function runExport(command: string) {
@@ -513,6 +579,7 @@ window.addEventListener("beforeunload", warnUnsaved);
 window.addEventListener("pagehide", closeSession);
 onBeforeUnmount(() => {
   disposed = true;
+  for (const job of exportJobs.values()) if (job.status === "running") job.controller.abort(new Error("节点已关闭"));
   window.removeEventListener("beforeunload", warnUnsaved);
   window.removeEventListener("pagehide", closeSession);
   clearInterval(autosaveTimer);
