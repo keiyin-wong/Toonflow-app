@@ -518,7 +518,7 @@ function videoRefsAndPrompt(request: ReferencedVideoRequest, cliMode: "t2v" | "m
 export default {
   id: "dreamina",
   label: "即梦 Dreamina",
-  version: "1.1.0",
+  version: "1.2.0",
   readme: `## 即梦 Dreamina（本地 CLI）
 
 通过 [Dreamina Canvas CLI](https://dreamina.capcut.com/canvas-cli/install.ps1) 使用即梦的图片与视频模型，生成与计价使用你自己的即梦账号积分。
@@ -657,6 +657,22 @@ export default {
       mode: ["text", "singleImage", "multiReference"],
       imageRatios: ["1:1", "1:2", "2:1", "9:16", "16:9", "3:4", "4:3", "2:3", "3:2", "4:5", "5:4", "9:21", "21:9", "1:3", "3:1"],
       imageSizes: ["1K", "2K", "4K"],
+    },
+    {
+      id: "seedance_2.6",
+      label: "Seedance 2.6",
+      type: "video",
+      mode: ["text", "startEndRequired", "endFrameOptional", ["imageReference:30", "videoReference:10", "audioReference:10"]],
+      durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], resolution: ["720p", "1080p", "4k"] }],
+      imageRatios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+    },
+    {
+      id: "seedance_2.6_flash",
+      label: "Seedance 2.6 Flash",
+      type: "video",
+      mode: ["text", "startEndRequired", "endFrameOptional", ["imageReference:10", "videoReference:5", "audioReference:5"]],
+      durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], resolution: ["720p", "1080p"] }],
+      imageRatios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
     },
     {
       id: "seedance_2.5",
