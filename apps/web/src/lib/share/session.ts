@@ -64,6 +64,7 @@ const kindOf = (doc: unknown): DocKind | undefined => {
 };
 
 const same = (a: string, b: string) => a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase();
+const isExportPath = (path: string) => /^exports(?:[\\/]|$)/i.test(path);
 const hidden = (path: string) => path.replaceAll("\\", "/").split("/").some(part => part.startsWith("."));
 
 // 本机同步过的文档路径存在项目的隐藏目录里（不同步）。重新连上时，服务器已没有、本机同步过的文档是别人在本机没开项目时
@@ -143,7 +144,7 @@ export class ShareSession {
       // 以服务器为准；自己尚未确认的改动保留并重发。
       const pending = new Map([...this.docs].map(([path, state]) => [path, state.pending] as const));
       const kinds = new Map([...this.docs].map(([path, state]) => [path, state.kind] as const));
-      this.docs = new Map(Object.entries(joined.docs).map(([path, entries]) => [path, { confirmed: new Map(Object.entries(entries)), pending: new Map(), kind: kinds.get(path) }]));
+      this.docs = new Map(Object.entries(joined.docs).filter(([path]) => !isExportPath(path)).map(([path, entries]) => [path, { confirmed: new Map(Object.entries(entries)), pending: new Map(), kind: kinds.get(path) }]));
       this.openEvents();
       for (const [path, ops] of pending) if (ops.size) this.send(path, [...ops].map(([k, { v }]) => ({ k, v })));
       this.status.value = "online";
@@ -258,6 +259,7 @@ export class ShareSession {
 
   /** 面板绑定文档：之后远端改动交给面板应用。已连接时立即应用服务器版本。 */
   bind(path: string, kind: DocKind, adapter: DocAdapter) {
+    if (isExportPath(path)) return () => {};
     const key = this.docKey(path);
     this.adapters.set(key, adapter);
     this.adapterKinds.set(key, kind);
@@ -288,7 +290,7 @@ export class ShareSession {
 
   /** 本地改动：与当前显示比较，只发送变化的条目。未连接时不接受（界面此时已遮住，避免离线改动覆盖服务器）。 */
   local(path: string, kind: DocKind, doc: Record<string, unknown>) {
-    if (!this.online) return false;
+    if (!this.online || isExportPath(path)) return false;
     const key = this.docKey(path);
     const state = this.docs.get(key) ?? { confirmed: new Map(), pending: new Map(), kind };
     state.kind = kind;
@@ -330,7 +332,7 @@ export class ShareSession {
     clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined;
-      const paths = [...this.pushQueue];
+      const paths = [...this.pushQueue].filter(path => !isExportPath(path));
       this.pushQueue.clear();
       if (paths.length) this.pushing = pushFiles(this.directory, paths, this.clientId).catch(error => { this.error.value = errorText(error, "文件上传失败"); });
     }, 300);
@@ -427,7 +429,8 @@ export class ShareSession {
   private localChange(change: WorkspaceChange) {
     if (!same(change.directory, this.directory) || this.closed) return;
     const path = change.path.replaceAll("\\", "/");
-    if (path.split("/").some(part => part.startsWith(".")) || same(path, markerName)) return;
+    if (hidden(path) || isExportPath(path) || same(path, markerName)) return;
+    if (change.type === "rename" && isExportPath(change.target)) return;
     if (change.type === "write") {
       const key = this.docKey(path);
       if (this.adapters.has(key)) return;
@@ -469,6 +472,8 @@ export class ShareSession {
   // ---- 事件 ----
 
   private handle(event: ShareEvent) {
+    if ("doc" in event && isExportPath(event.doc)) return;
+    if (event.type === "docRenamed" && (isExportPath(event.from) || isExportPath(event.to))) return;
     if (event.type === "ops") {
       const state = this.docs.get(event.doc) ?? { confirmed: new Map(), pending: new Map() };
       this.docs.set(event.doc, state);
@@ -521,6 +526,8 @@ export class ShareSession {
   }
 
   private async pull(paths: string[]) {
+    paths = paths.filter(path => !isExportPath(path));
+    if (!paths.length) return;
     try {
       const { pulled } = await pullFiles(this.directory, paths);
       if (!pulled.length) return;
@@ -646,6 +653,7 @@ export function docText(doc: Record<string, unknown>, viewport?: unknown) {
 
 /** 写结构文档；文档在本地还没有的子文件夹里（如「画布/分集/第001集.json」）时逐级建文件夹后重写。 */
 export async function writeDocFile(files: ReturnType<typeof useWorkspaceFiles>, path: string, text: string) {
+  if (isExportPath(path)) return;
   const parts = path.split("/");
   try { await files.write(path, text); return; } catch (error) {
     if (parts.length < 2) throw error;
