@@ -16,7 +16,7 @@ import { docToJianying, type SourceInfo } from "./jianying";
 import { separateFile } from "./separation";
 import { qaAudioFilter, qaReport, qaVideoFilter, type QaReport } from "./exportQa";
 import { maskPng } from "./masks";
-import { exportPlan, frameWindow, type AssetFiles, type PlanOptions } from "./exportPlan";
+import { exportPlan, exportSegments, frameWindow, type AssetFiles, type PlanOptions } from "./exportPlan";
 import type { VideoClip, VideoDoc, VideoStrip } from "./types";
 import type { Samples, Span } from "./audioAnalysis";
 import { normalizeScenes, parseSceneScores, sceneThreshold, type SceneChange, type SceneOptions } from "./scenes";
@@ -24,7 +24,10 @@ import { transcribeFile, whisperLanguage, whisperModel } from "./whisper";
 import type { Word } from "./transcript";
 import { fileName, imageSeconds, isVisual, mediaKind, needsMask, uid } from "./timeline";
 
-export interface Probe { duration: number | null; width: number | null; height: number | null; video: boolean; audio: boolean }
+export interface Probe {
+  duration: number | null; width: number | null; height: number | null; video: boolean; audio: boolean;
+  frames?: number; videoDuration?: number; audioDuration?: number;
+}
 export type Media = ReturnType<typeof createMedia>;
 
 const primed = new WeakSet<HTMLMediaElement>();
@@ -143,15 +146,15 @@ export function createMedia(directory: string) {
     }
   }
 
-  /** 新建文件，重名时追加序号；返回实际路径。 */
-  async function writeNew(folder: string, name: string, content: Blob | ArrayBuffer | string) {
+  /** 独占新建或移入成片，重名时追加序号；返回实际路径。 */
+  async function newPath(folder: string, name: string, create: (path: string) => Promise<void>) {
     await ensureDirectory(folder);
     const dot = name.lastIndexOf(".");
     const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
     for (let index = 0; index < 1000; index++) {
       const path = `${folder}/${index ? `${stem} (${index})` : stem}${extension}`;
       try {
-        await files.write(path, content, true);
+        await create(path);
         return path;
       } catch (error) {
         if (!isExists(error)) throw error;
@@ -159,6 +162,8 @@ export function createMedia(directory: string) {
     }
     throw new Error("同名文件过多，请清理后重试");
   }
+
+  const writeNew = (folder: string, name: string, content: Blob | ArrayBuffer | string) => newPath(folder, name, path => files.write(path, content, true));
 
   /** 独占创建空输出，FFmpeg 仅覆盖本次操作已取得的文件；失败时保留，不自动删除。 */
   const freePath = (folder: string, name: string) => writeNew(folder, name, "");
@@ -257,13 +262,17 @@ export function createMedia(directory: string) {
         factory.ffprobe(path, (error: unknown, data: FfprobeData) => {
           if (error) return reject(error);
           const video = data.streams.find(stream => stream.codec_type === "video");
-          const audio = data.streams.some(stream => stream.codec_type === "audio");
+          const audio = data.streams.find(stream => stream.codec_type === "audio");
           if (!video && !audio) return reject(new Error(`不是视频、图片或音频文件：${path}`));
           const rotation = Number(video?.tags?.rotate ?? (video?.side_data_list as { rotation?: number }[] | undefined)?.find(item => item.rotation !== undefined)?.rotation ?? 0);
           const turned = Math.abs(Math.abs(rotation) % 180 - 90) < 1;
           const [width, height] = video?.width && video.height ? [video.width, video.height] : [null, null];
           const duration = Number(data.format.duration);
-          resolve({ duration: Number.isFinite(duration) && duration > 0 ? duration : null, width: turned ? height : width, height: turned ? width : height, video: !!video, audio });
+          resolve({
+            duration: Number.isFinite(duration) && duration > 0 ? duration : null, width: turned ? height : width, height: turned ? width : height,
+            video: !!video, audio: !!audio, frames: Number(video?.nb_frames) || undefined,
+            videoDuration: Number(video?.duration) || undefined, audioDuration: Number(audio?.duration) || undefined,
+          });
         });
       })));
       probes.set(path, job);
@@ -488,7 +497,7 @@ export function createMedia(directory: string) {
    * 写入浏览器绘制的文字与蒙版 PNG 以及滤镜图，返回渲染所需的计划。
    * ACT: 临时文件按序号命名并在下次渲染时覆盖，不做删除；文字与蒙版数量即临时文件上限。
    */
-  async function prepare(doc: VideoDoc, options: PlanOptions, signal?: AbortSignal) {
+  async function prepareAssets(doc: VideoDoc, options: PlanOptions, signal?: AbortSignal, folder = `${videoFolders.work}/render`) {
     signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     signal.throwIfAborted();
     doc = withNested(doc);
@@ -502,7 +511,6 @@ export function createMedia(directory: string) {
     const missing = media.find(clip => !probed.get(clip.src));
     if (missing) throw new Error(`无法读取文件：${missing.src}`);
     const full: VideoDoc = { ...doc, clips: doc.clips.map(clip => (clip.kind === "effect" || (clip.width && clip.height) ? clip : { ...clip, width: probed.get(clip.src)?.width ?? undefined, height: probed.get(clip.src)?.height ?? undefined })) };
-    const folder = `${videoFolders.work}/render`;
     await ensureDirectory(folder);
     const assets: AssetFiles = { masks: {}, texts: {}, boxes: {} };
     let index = 0;
@@ -601,14 +609,28 @@ export function createMedia(directory: string) {
       await files.write(path, png);
       assets.masks[clip.id] = path;
     }
-    const plan = exportPlan(full, clip => !!probed.get(clip.src)?.audio, assets, options);
-    const graph = `${folder}/graph.txt`;
-    await files.write(graph, plan.graph);
     const factory = await ffmpeg();
-    const command = factory();
-    for (const input of plan.inputs) command.input(input.path).inputOptions(input.options);
-    command.outputOptions(["-filter_complex_script", graph, ...plan.outputOptions]);
-    return { command, length: plan.length };
+    return async (settings: PlanOptions, id = "graph") => {
+      signal.throwIfAborted();
+      const plan = exportPlan(full, clip => !!probed.get(clip.src)?.audio, assets, settings);
+      const command = factory();
+      for (const input of plan.inputs) {
+        const threads = settings.segment || settings.concatList ? ["-threads", "2"] : [];
+        command.input(input.path).inputOptions([...threads, ...input.options]);
+      }
+      if (plan.graph) {
+        const graph = `${folder}/${id}.txt`;
+        await files.write(graph, plan.graph);
+        command.outputOptions(["-filter_complex_script", graph]);
+      }
+      command.outputOptions(plan.outputOptions);
+      return { command, length: plan.length };
+    };
+  }
+
+  async function prepare(doc: VideoDoc, options: PlanOptions, signal?: AbortSignal) {
+    const build = await prepareAssets(doc, options, signal);
+    return build(options);
   }
 
   // ---- 嵌套剪辑工程 ----
@@ -758,11 +780,76 @@ export function createMedia(directory: string) {
     return result;
   }
 
+  /** 同一次导出共用 PNG，只把本段需要的输入交给 FFmpeg。整条声音在最后一次性混入。 */
+  async function renderSegments(doc: VideoDoc, options: PlanOptions, parts: ReturnType<typeof exportSegments>, name: string, onProgress: (value: number) => void, signal: AbortSignal) {
+    const folder = `${videoFolders.work}/render/${crypto.randomUUID()}`;
+    await ensureDirectory(`${videoFolders.work}/render`);
+    await files.mkdir(folder);
+    madeDirectories.add(folder);
+    const output = `${folder}/result.mp4`;
+    try {
+      const build = await prepareAssets(doc, options, signal, folder);
+      const frames = parts.at(-1)!.endFrame - parts[0]!.startFrame;
+      const elapsed = parts.map(() => 0);
+      const render = async (nvenc: boolean) => {
+        const stop = new AbortController();
+        const active = AbortSignal.any([signal, stop.signal]);
+        const limit = limiter(2);
+        const jobs = parts.map((segment, index) => limit(async () => {
+          active.throwIfAborted();
+          try {
+            const { command, length } = await build({ ...options, segment, nvenc }, `part${index}`);
+            const update = (seconds: number) => {
+              elapsed[index] = Math.min(seconds, length);
+              onProgress(0.95 * elapsed.reduce((sum, value) => sum + value, 0) * doc.fps / frames);
+            };
+            await run(command, `${folder}/part${index}.mp4`, active, update);
+            update(length);
+          } catch (error) {
+            stop.abort(error);
+            throw error;
+          }
+        }));
+        await Promise.allSettled(jobs);
+        active.throwIfAborted();
+      };
+      try {
+        await render(true);
+      } catch (error) {
+        signal.throwIfAborted();
+        // 拼接不能混用编码参数。显卡不可用或中途失败时，所有段统一改用 x264。
+        console.warn("显卡分段导出失败，改用 CPU", error);
+        elapsed.fill(0);
+        await render(false);
+      }
+      const concatList = `${folder}/parts.txt`;
+      // 明确给出帧长，避免 concat 累加各 MP4 容器四舍五入到毫秒的时长。
+      await files.write(concatList, parts.map((part, i) => `file 'part${i}.mp4'\nduration ${((part.endFrame - part.startFrame) / doc.fps).toFixed(6)}`).join("\n"));
+      const { command, length } = await build({ ...options, concatList });
+      await run(command, output, signal, seconds => onProgress(0.95 + 0.049 * Math.min(1, seconds / length)));
+      const info = await probe(output);
+      signal.throwIfAborted();
+      const videoOk = info.frames === frames && info.videoDuration && Math.abs(info.videoDuration * doc.fps - frames) <= 0.5;
+      const audioOk = options.audioTracks?.length === 0 ? !info.audio : info.audioDuration && Math.abs(info.audioDuration - length) <= 0.025;
+      if (!videoOk || !audioOk || !info.duration || Math.abs(info.duration - length) > 1 / doc.fps + 0.001) {
+        throw new Error("分段导出的帧数、时长或音轨不匹配，请关闭分段加速后重试");
+      }
+      return await newPath(videoFolders.exports, `${name}.mp4`, path => files.rename(output, path));
+    } finally {
+      probes.delete(output);
+      madeDirectories.delete(folder);
+      await files.remove(folder, true).catch(error => console.warn("未能清理本次导出的临时分段", error));
+    }
+  }
+
   /** 导出时间线；进度以 0–1 回报，返回输出路径。 */
   function runExport(doc: VideoDoc, options: PlanOptions, name: string, onProgress: (progress: number) => void, signal: AbortSignal) {
     return queueRender(async () => {
+      signal = AbortSignal.any([signal, lifetime.signal]);
       signal.throwIfAborted();
       await ensureNested(doc, signal);
+      const parts = exportSegments(doc, options);
+      if (parts.length) return renderSegments(doc, options, parts, name, onProgress, signal);
       const { command, length } = await prepare(doc, options, signal);
       signal.throwIfAborted();
       const output = await freePath(videoFolders.exports, `${name}.${options.format ?? "mp4"}`);

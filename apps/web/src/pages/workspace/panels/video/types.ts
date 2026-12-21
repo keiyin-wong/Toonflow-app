@@ -208,6 +208,7 @@ export interface VideoExportOptions {
   audioTracks?: string[];
   shownTracks?: string[];
   quality?: "high" | "medium" | "small";
+  segmented?: boolean;
   scale?: number;
   range?: { start: number; end: number };
 }

@@ -27,6 +27,9 @@
           <el-radio value="small">小文件</el-radio>
         </el-radio-group>
       </el-form-item>
+      <el-form-item v-if="format === 'mp4'">
+        <el-checkbox v-model="segmented">长视频分段加速（30 秒起，优先使用 NVIDIA 显卡）</el-checkbox>
+      </el-form-item>
       <el-form-item v-if="format === 'mp4' || format === 'gif'" label="尺寸">
         <el-radio-group v-model="scale">
           <el-radio v-for="option in scaleOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio>
@@ -76,6 +79,7 @@ const ticked = (track: VideoTrack) => !props.only || track.id === props.only.id;
 const format = ref<NonNullable<VideoExportOptions["format"]>>(props.only ? (props.only.kind === "audio" ? "wav" : "mp4") : (["mp4", "gif", "mp3", "wav", "fcpxml", "jianying"].includes(last.format ?? "") ? last.format as NonNullable<VideoExportOptions["format"]> : "mp4"));
 const quality = ref<NonNullable<VideoExportOptions["quality"]>>(["high", "medium", "small"].includes(last.quality ?? "") ? last.quality as NonNullable<VideoExportOptions["quality"]> : "high");
 const scale = ref(["1", "0.75", "0.5", "0.25"].includes(last.scale ?? "") ? last.scale : "1");
+const segmented = ref(last.segmented !== "off");
 const part = ref(props.clipRange ? "clip" : props.programRange && last.part === "inout" ? "inout" : "all");
 const customStart = ref(timecode(props.programRange?.start ?? 0, props.doc.fps));
 const customEnd = ref(timecode(props.programRange?.end ?? docLength(props.doc), props.doc.fps));
@@ -117,9 +121,10 @@ function submit() {
     custom = { start: Math.max(0, start), end: clampedEnd };
   }
   // 轨道勾选不记忆：轨道 id 属于各工程，“导出此轨”从该轨单独开始。
-  if (!props.only) localStorage.setItem(storageKey, JSON.stringify({ format: format.value, quality: quality.value, scale: scale.value, part: part.value }));
+  if (!props.only) localStorage.setItem(storageKey, JSON.stringify({ format: format.value, quality: quality.value, scale: scale.value, part: part.value, segmented: segmented.value ? "on" : "off" }));
   emit("export", {
     format: format.value,
+    segmented: segmented.value,
     ...(heardIds.length < soundTracks.value.length && { audioTracks: heardIds }),
     ...(shownIds.length < pictureTracks.value.length && { shownTracks: shownIds }),
     quality: quality.value,
