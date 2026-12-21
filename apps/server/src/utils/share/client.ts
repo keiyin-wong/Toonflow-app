@@ -57,10 +57,10 @@ async function manifest(marker: Marker) {
   return remoteJson<Record<string, FileInfo>>(await fetch(server.url("files/manifest", { projectId: marker.id }), { headers: server.headers }));
 }
 
-/** 项目内相对路径（/ 分隔）；拒绝上级目录和隐藏项。 */
+/** 项目根目录的 exports 只留在本机；本地扫描、远端清单和单文件传输共用此规则。 */
 function cleanPath(value: string) {
   const parts = value.replaceAll("\\", "/").split("/").filter(part => part && part !== ".");
-  if (!parts.length || value.startsWith("/") || /^[a-z]:/i.test(value) || parts.some(part => part === ".." || part.startsWith("."))) return null;
+  if (!parts.length || parts[0]!.toLowerCase() === "exports" || value.startsWith("/") || /^[a-z]:/i.test(value) || parts.some(part => part === ".." || part.startsWith("."))) return null;
   return parts.join("/");
 }
 
@@ -109,8 +109,8 @@ async function scan(directory: string) {
   const found: string[] = [];
   const walk = async (folder: string) => {
     for (const entry of await readdir(absolute(directory, folder || "."), { withFileTypes: true }).catch(() => [])) {
-      if (entry.name.startsWith(".")) continue;
-      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      const path = cleanPath(folder ? `${folder}/${entry.name}` : entry.name);
+      if (!path) continue;
       if (entry.isDirectory()) await walk(path);
       else if (entry.isFile() && path !== markerName && !await isDocument(absolute(directory, path))) found.push(path);
     }
@@ -212,7 +212,8 @@ export function startSync(directory: string, from?: string) {
     const state = await readState(directory);
     const files = await manifest(marker);
     const local = await scan(directory);
-    const paths = [...new Set([...local, ...Object.keys(files)])];
+    const remotePaths = Object.keys(files).filter(path => cleanPath(path) === path);
+    const paths = [...new Set([...local, ...remotePaths])];
     progress.total = paths.length;
     progress.phase = "同步文件";
     let lastSave = Date.now();
@@ -256,7 +257,7 @@ setInterval(() => {
 }, 30000).unref();
 
 /**
- * 共享项目在浏览器里开着时盯住项目目录：服务端写入的文件（Agent 改文件、生成结果落盘、导出）立即推送，不等下一次对账。
+ * 共享项目在浏览器里开着时盯住项目目录：服务端写入的文件（Agent 改文件、生成结果落盘）立即推送，不等下一次对账。
  * 页面经工作区接口写的文件浏览器已经推过，这里再推一次时哈希相同会跳过；下载回来的文件同理。
  */
 export function watchProject(directory: string) {
