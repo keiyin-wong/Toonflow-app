@@ -19,6 +19,8 @@ export type AgentMessage = {
   mentions?: AgentMention[];
   parts?: AgentMessagePart[];
   streaming?: boolean;
+  /** 生成中最后一次收到事件的时间（Date.now()），用来显示等了多久、是否卡住。 */
+  activityAt?: number;
   error?: string;
   report?: { file: string; name: string };
   agentMessage?: { fromFile: string; fromName: string; toFile: string; toName: string; startsTurn?: boolean };

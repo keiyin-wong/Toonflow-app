@@ -61,6 +61,7 @@ export function createReplyStream(reply: AgentMessage) {
   }
 
   function receive(event: Extract<AgentEvent, { type: "text" | "thinking" | "tool" | "question" | "retry" }>) {
+    reply.activityAt = Date.now();
     if (event.type === "retry") {
       if (thinkingPart?.id.startsWith(event.blockPrefix)) thinkingPart = undefined;
       for (let index = parts.length - 1; index >= 0; index--) {
@@ -138,6 +139,7 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
 
   function begin(message: AgentMessage) {
     finish();
+    message.activityAt = Date.now();
     reply = message;
     stream = createReplyStream(message);
   }

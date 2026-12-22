@@ -58,6 +58,7 @@
                 <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                 <div v-if="item.role === 'user'" class="messageText"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
                 <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
+                <replyStatus v-if="item.streaming && !compacting" :message="item" />
               </div>
             </template>
           </chat-item>
@@ -98,6 +99,7 @@ import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
+import replyStatus from "./replyStatus.vue";
 import type { AgentMessage } from "../types";
 import "tdesign-vue-next/es/style/index.css";
 import "@tdesign-vue-next/chat/es/style/index.css";
