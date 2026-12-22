@@ -58,6 +58,9 @@ const modelContextLimits: { id: string | RegExp; contextWindow: number; maxToken
   // https://platform.claude.com/docs/en/models/sonnet-4-6/overview
   // https://platform.claude.com/docs/es/models/sonnet-4-5/overview
   { id: "claude-fable-5-1", contextWindow: 1000000, maxTokens: 128000 },
+  // 5.6 于 2026-12-22 核对。
+  { id: "claude-opus-5-6", contextWindow: 1000000, maxTokens: 128000 },
+  { id: "claude-sonnet-5-6", contextWindow: 1000000, maxTokens: 128000 },
   { id: "claude-opus-5", contextWindow: 1000000, maxTokens: 128000 },
   { id: "claude-sonnet-5", contextWindow: 1000000, maxTokens: 128000 },
   { id: "claude-opus-4-6", contextWindow: 1000000, maxTokens: 128000 },
