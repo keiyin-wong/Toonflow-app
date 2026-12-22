@@ -46,6 +46,13 @@ function remote(marker: Marker) {
   };
 }
 
+/**
+ * 请求共享服务器的超时：连接卡住时 fetch 永远不返回，而同一项目的同步是排队进行的，会卡住后面所有推送和下载。
+ * 传文件按大小放宽（至少约 50 KB/s），超时后本次对账失败，下一轮（30 秒后）重试。
+ */
+const transferTimeout = (size = 0) => AbortSignal.timeout(60000 + Math.ceil(size / 50));
+const downloadTimeout = 15 * 60000;
+
 async function remoteJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null) as { code?: number; data?: T; message?: string } | null;
   if (!response.ok || body?.code !== 200) fail(body?.message || `共享服务器返回 ${response.status}`, response.status === 401 ? 401 : 502);
@@ -54,7 +61,7 @@ async function remoteJson<T>(response: Response): Promise<T> {
 
 async function manifest(marker: Marker) {
   const server = remote(marker);
-  return remoteJson<Record<string, FileInfo>>(await fetch(server.url("files/manifest", { projectId: marker.id }), { headers: server.headers }));
+  return remoteJson<Record<string, FileInfo>>(await fetch(server.url("files/manifest", { projectId: marker.id }), { headers: server.headers, signal: transferTimeout() }));
 }
 
 /** 项目根目录的 exports 只留在本机；本地扫描、远端清单和单文件传输共用此规则。 */
@@ -123,14 +130,14 @@ async function upload(directory: string, marker: Marker, path: string, hash: str
   const server = remote(marker);
   const file = Bun.file(absolute(directory, path));
   const response = await fetch(server.url("files/put", { projectId: marker.id, path, hash, ...(from ? { from } : {}) }), {
-    method: "PUT", headers: { ...server.headers, "Content-Type": "application/octet-stream" }, body: file,
+    method: "PUT", headers: { ...server.headers, "Content-Type": "application/octet-stream" }, body: file, signal: transferTimeout(file.size),
   });
   return remoteJson<FileInfo>(response);
 }
 
 async function download(directory: string, marker: Marker, path: string) {
   const server = remote(marker);
-  const response = await fetch(server.url("files/get", { projectId: marker.id, path }), { headers: server.headers });
+  const response = await fetch(server.url("files/get", { projectId: marker.id, path }), { headers: server.headers, signal: AbortSignal.timeout(downloadTimeout) });
   if (!response.ok) return remoteJson<never>(response);
   const target = absolute(directory, path);
   await mkdir(dirname(target), { recursive: true });
@@ -217,28 +224,43 @@ export function startSync(directory: string, from?: string) {
     progress.total = paths.length;
     progress.phase = "同步文件";
     let lastSave = Date.now();
+    // 单个文件失败（被播放器占用、还在写入、传输中断）跳过，下一轮再试，不挡住后面的文件。
+    const failed: string[] = [];
+    let lastError: unknown;
     for (const path of paths) {
-      const info = files[path];
-      const hash = await localHash(directory, state, path);
-      const synced = state.files[path]?.synced;
-      if (hash && hash === info?.hash) state.files[path]!.synced = hash;
-      else if (hash && (!info || synced === info.hash)) {
-        // 服务器没有，或服务器自上次同步后没变：本地较新，上传。
-        await upload(directory, marker, path, hash, from);
-        state.files[path]!.synced = hash;
-        progress.pushed++;
-        progress.bytes += state.files[path]!.size;
-      } else if (info) {
-        if (hash && hash !== synced) progress.conflicts.push(await keepConflict(directory, path));
-        progress.bytes += await download(directory, marker, path);
-        await localHash(directory, state, path);
-        state.files[path]!.synced = info.hash;
-        progress.pulled++;
+      try {
+        const info = files[path];
+        const hash = await localHash(directory, state, path);
+        const synced = state.files[path]?.synced;
+        if (hash && hash === info?.hash) state.files[path]!.synced = hash;
+        else if (hash && (!info || synced === info.hash)) {
+          // 服务器没有，或服务器自上次同步后没变：本地较新，上传。
+          await upload(directory, marker, path, hash, from);
+          state.files[path]!.synced = hash;
+          progress.pushed++;
+          progress.bytes += state.files[path]!.size;
+        } else if (info) {
+          if (hash && hash !== synced) progress.conflicts.push(await keepConflict(directory, path));
+          progress.bytes += await download(directory, marker, path);
+          await localHash(directory, state, path);
+          state.files[path]!.synced = info.hash;
+          progress.pulled++;
+        }
+      } catch (error) {
+        // 密码错、项目已删除时每个文件都会失败，直接结束。
+        if ([401, 404].includes((error as { status?: number }).status ?? 0)) throw error;
+        failed.push(path);
+        lastError = error;
       }
       progress.done++;
       if (Date.now() - lastSave > 5000) { await writeState(directory, state); lastSave = Date.now(); }
     }
     await writeState(directory, state);
+    if (failed.length) {
+      const reason = lastError instanceof Error ? lastError.message : String(lastError);
+      console.warn(`共享对账有 ${failed.length} 个文件没同步，下一轮重试`, directory, failed.slice(0, 5), reason);
+      throw new Error(`${failed.length} 个文件没同步（${failed[0]}${failed.length > 1 ? " 等" : ""}）：${reason}`);
+    }
   }).then(() => { progress.phase = "完成"; }, error => {
     progress.error = error instanceof Error ? error.message : String(error);
     progress.phase = "失败";
