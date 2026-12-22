@@ -20,7 +20,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch, watchEffect, type CSSProperties } from "vue";
 import type { VideoClip, VideoDoc } from "../types";
 import type { Media } from "../media";
-import { syncElement } from "../media";
+import { releaseElement, syncElement } from "../media";
 import { cssFilters, revealBand, revealMask } from "../effects";
 import lutCanvas from "./lutCanvas.vue";
 import { maskUrl } from "../masks";
@@ -46,6 +46,7 @@ watch(() => media.real(props.clip.src), path => {
 onMounted(() => { if (mainElement.value) elements.set(props.clip.id, mainElement.value); });
 onBeforeUnmount(() => {
   elements.delete(props.clip.id);
+  releaseElement(mainElement.value);
   held?.release();
   held = undefined;
 });

@@ -5,7 +5,7 @@
 <script setup lang="ts">
 import { inject, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import type { VideoClip } from "../types";
-import { syncElement, type Media } from "../media";
+import { releaseElement, syncElement, type Media } from "../media";
 import { gainAt, type Place } from "../videoModel";
 
 // 音频轨片段（或隐藏视频轨的声音）：保持同步的 <audio>，音量取自 gainAt。
@@ -26,6 +26,7 @@ watch(() => media.real(props.clip.src), path => {
 onMounted(() => { if (audioElement.value) elements.set(props.clip.id, audioElement.value); });
 onBeforeUnmount(() => {
   if (elements.get(props.clip.id) === audioElement.value) elements.delete(props.clip.id);
+  releaseElement(audioElement.value);
   held?.release();
   held = undefined;
 });

@@ -40,6 +40,45 @@ function queueRender<T>(action: () => Promise<T>): Promise<T> {
   return result;
 }
 
+// 预览声音走 Web Audio，与导出一致：音量可超过 100%，总线限幅与导出的 alimiter=limit=0.8 相同（约 −2 dBFS）。
+let audioContext: AudioContext | undefined;
+let audioBus: AudioNode | undefined;
+const gains = new WeakMap<HTMLMediaElement, { source: MediaElementAudioSourceNode; gain: GainNode }>();
+
+function gainNode(element: HTMLMediaElement, playing: boolean) {
+  const known = gains.get(element);
+  if (known) return known.gain;
+  if (!audioContext) {
+    try { audioContext = new AudioContext(); } catch { return undefined; }
+    const limiter = audioContext.createDynamicsCompressor();
+    limiter.threshold.value = -2;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.06;
+    limiter.connect(audioContext.destination);
+    audioBus = limiter;
+  }
+  if (playing && audioContext.state === "suspended") void audioContext.resume().catch(() => {});
+  // 接入后元素只从 AudioContext 发声；上下文未运行（尚无用户操作）时先用元素自身音量，免得没有声音。
+  if (audioContext.state !== "running") return undefined;
+  const source = audioContext.createMediaElementSource(element);
+  const gain = audioContext.createGain();
+  gain.gain.value = 0;
+  source.connect(gain).connect(audioBus!);
+  gains.set(element, { source, gain });
+  return gain;
+}
+
+/** 元素卸载时断开它的声音节点。 */
+export function releaseElement(element: HTMLMediaElement | undefined) {
+  const known = element && gains.get(element);
+  if (!known) return;
+  known.source.disconnect();
+  known.gain.disconnect();
+  gains.delete(element!);
+}
+
 /** 让媒体元素跟随片段时间：偏差过大时跳转，并随时间线播放或暂停。`gain` 为 null 时不改音量。 */
 export function syncElement(element: HTMLMediaElement, clip: VideoClip, place: { start: number; end: number }, time: number, playing: boolean, fps: number, gain: number | null, rate = 1) {
   const speed = clip.speed ?? 1;
@@ -47,8 +86,16 @@ export function syncElement(element: HTMLMediaElement, clip: VideoClip, place: {
   element.playbackRate = Math.min(16, speed * Math.max(rate, 0.0625));
   const active = time >= place.start && time < place.end;
   if (gain !== null) {
-    element.volume = Math.min(1, gain);
-    element.muted = gain <= 0;
+    const node = gainNode(element, playing);
+    if (node) {
+      element.volume = 1;
+      element.muted = false;
+      // 逐帧更新的音量（淡入淡出、关键帧）平滑过渡，避免台阶式的咔嗒声。
+      node.gain.setTargetAtTime(Math.max(0, gain), node.context.currentTime, 0.015);
+    } else {
+      element.volume = Math.min(1, gain);
+      element.muted = gain <= 0;
+    }
   }
   if (!active) {
     if (!element.paused) element.pause();
