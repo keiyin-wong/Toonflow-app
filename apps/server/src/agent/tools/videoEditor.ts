@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdir, writeFile } from "@toonflow/file";
 import { z } from "zod";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext } from "@toonflow/tools-scaffold/runtime";
@@ -234,6 +238,11 @@ export const videoSchemas = {
     times: z.array(seconds).min(1).max(12).describe("时间线秒（按导出效果渲染，含字幕、特效、手机界面）；给 path 时为该素材的源文件秒"),
     path: path.optional().describe("看素材文件本身的画面而不是时间线"), width: z.number().int().min(160).max(1280).default(480).describe("图片宽度像素"),
   }),
+  watchVideo: z.strictObject({
+    start: seconds.describe("时间线起点秒"), end: seconds.describe("时间线终点秒；一次最多看 30 秒"),
+    fps: z.number().min(0.5).max(8).default(2).describe("每秒几张画面；超过 48 张时自动降低"),
+    width: z.number().int().min(160).max(720).default(384).describe("画面宽度像素"),
+  }).refine(args => args.end > args.start && args.end - args.start <= 30, "end 要晚于 start，且一次最多 30 秒"),
   probeVideoMedia: z.strictObject({ paths: z.array(path).min(1).max(50).describe("工作区相对路径") }),
   listVideoMedia: z.strictObject({
     kind: z.enum(["video", "image", "audio"]).optional(), query: z.string().max(100).optional().describe("路径包含的文字"),
@@ -280,6 +289,7 @@ const descriptions: Record<VideoOperationName, [string, string]> = {
   undoVideo: ["撤销剪辑", "撤销（或 redo:true 重做）剪辑面板最近的修改，与用户按 Ctrl+Z 相同；返回撤销后的工程内容和新 revision。"],
   exportVideo: ["导出剪辑", "把当前剪辑工程导出到工作区 exports/（MP4/GIF/MP3/WAV，或 FCPXML 工程交给 Final Cut / 达芬奇继续剪），等待完成后返回输出路径。耗时较长，只在用户要导出时调用。"],
   viewVideoFrames: ["查看画面", "渲染时间线（或素材文件）指定时间的画面并以图片返回，用来检查构图、字幕位置、转场和调色结果，不修改工程。一次最多 12 张。"],
+  watchVideo: ["看一段成片", "【只在用户明确要你看片、审片、看某几秒、听声音时调用，不要自行调用；不支持视频或音频输入的模型调用后也看不到、听不到】按导出效果只渲染时间线 start–end 这一段（含字幕、特效、手机界面和混音，不导出整片、不修改工程），返回按时间排列的连续画面，并附带这段的混音音频，用来审片：动作是否连贯、表演节奏、音画同步、剪辑节奏。一次最多 30 秒，更长的分段看。结果里只有音频标记文字而听不到声音时，告诉用户当前模型或接入方式不支持音频输入，只能根据画面判断。"],
   probeVideoMedia: ["读取素材信息", "读取素材文件的时长、像素尺寸、是否有画面和声音，不修改工程。"],
   listVideoMedia: ["列出素材", "列出工作区里的视频、图片、音频文件（不需要打开剪辑面板），按修改时间新到旧。"],
   importVideoMedia: ["导入素材", "把本机文件/文件夹或网址下载的素材复制到工作区 assets/videoEditor/imports（工作区内的文件原样使用），返回工作区路径，之后用 editVideo addMedia 放到时间线。"],
@@ -317,19 +327,37 @@ const serverTools: Partial<Record<VideoOperationName, (cwd: string, args: any, s
   videoExports: (cwd, args) => listExports(cwd, args.limit),
 };
 
-/** 页面返回的 `images`（base64 JPEG）转为图片内容，模型能直接看到。 */
-function toContent(result: unknown) {
+/**
+ * 工具结果只能带文字和图片，watchVideo 的音频存到本机临时目录，留一行标记：本机订阅代理（claude-sub-proxy）把标记换成音频输入
+ * 交给支持的模型（Codex）。其他接入方式只看到这行文字。
+ * ACT: 标记路径须在 toonflowWatch 目录且为 .mp3，代理只读这种文件；文件不删除，会话重放时代理再读一次。
+ */
+async function audioMarker(audio: { data: string }, start: number, end: number) {
+  const folder = join(tmpdir(), "toonflowWatch");
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, `${randomUUID()}.mp3`);
+  await writeFile(file, Buffer.from(audio.data, "base64"));
+  return `${start}–${end} 秒的混音音频：[toonflow-audio:${file}]`;
+}
+
+/** 页面返回的 `images`（base64 JPEG）转为图片内容，模型能直接看到；`audio` 见 audioMarker。 */
+async function toContent(result: unknown) {
   if (!result || typeof result !== "object" || !Array.isArray((result as { images?: unknown }).images)) return [{ type: "text" as const, text: JSON.stringify(result ?? null) }];
-  const { images, ...rest } = result as { images: { time: number; data: string }[] };
+  const { images, audio, ...rest } = result as { images: { time: number; data: string }[]; audio?: { data: string } | null; start?: number; end?: number };
+  const sound = audio ? [{ type: "text" as const, text: await audioMarker(audio, rest.start ?? 0, rest.end ?? 0) }] : "audio" in result ? [{ type: "text" as const, text: "这段没有声音。" }] : [];
   return [
     { type: "text" as const, text: JSON.stringify({ ...rest, images: images.map(image => image.time) }) },
     ...images.flatMap(image => [{ type: "text" as const, text: `${image.time} 秒：` }, { type: "image" as const, data: image.data, mimeType: "image/jpeg" }]),
+    ...sound,
   ];
 }
 
+/** 暂时停用、不交给 Agent 的工具；代码保留，删掉这里的名字即可恢复。 */
+const disabledTools = new Set<VideoOperationName>(["watchVideo"]);
+
 export function createVideoEditorTools(canvas?: CanvasContext, cwd?: string): ToolDefinition[] {
   if (!canvas) return [];
-  return (Object.keys(videoSchemas) as VideoOperationName[]).map(name => ({
+  return (Object.keys(videoSchemas) as VideoOperationName[]).filter(name => !disabledTools.has(name)).map(name => ({
     name, label: descriptions[name][0], description: descriptions[name][1],
     promptGuidelines: name === "getVideoEditor" ? guidelines : [],
     parameters: z.toJSONSchema(videoSchemas[name], { io: "input", target: "draft-07" }),
@@ -339,9 +367,9 @@ export function createVideoEditorTools(canvas?: CanvasContext, cwd?: string): To
       const local = serverTools[name];
       if (local && !cwd) throw new Error("没有工作区");
       const result = local ? await local(cwd!, args, signal ?? new AbortController().signal) : await canvas.call({ name, args }, signal);
-      // 图片只放进内容，不进会话记录的 details。
-      const details = result && typeof result === "object" && "images" in result ? { ...result, images: undefined } : result;
-      return { content: toContent(result), details };
+      // 图片和音频只放进内容，不进会话记录的 details。
+      const details = result && typeof result === "object" && "images" in result ? { ...result, images: undefined, audio: undefined } : result;
+      return { content: await toContent(result), details };
     },
   }));
 }

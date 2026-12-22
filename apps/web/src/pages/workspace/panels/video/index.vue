@@ -1406,6 +1406,17 @@ async function runAgentCall(name: string, args: Record<string, unknown>, signal:
     const times = (args.times as number[]).map(time => Math.min(time, Math.max(0, total - 0.01)));
     return { length: Math.round(total * 1000) / 1000, images: await media.peekFrames(history.content.value, times, Number(args.width ?? 480), undefined, signal) };
   }
+  if (name === "watchVideo") {
+    const total = length.value;
+    if (!total) throw new Error("时间线是空的");
+    const start = Math.min(Number(args.start), Math.max(0, total - 0.1));
+    const end = Math.min(Number(args.end), total);
+    if (end - start < 0.1) throw new Error(`时间线总长 ${Math.round(total * 1000) / 1000} 秒，start 要早于 end`);
+    // 帧数上限 48，超出时降低每秒帧数。
+    const fps = Math.min(Number(args.fps ?? 2), 48 / (end - start));
+    const { images, audio } = await media.watchRange(history.content.value, start, end, fps, Number(args.width ?? 384), signal);
+    return { length: Math.round(total * 1000) / 1000, start, end, fps: Math.round(fps * 100) / 100, images, audio: audio && { data: audio, mimeType: "audio/mpeg" } };
+  }
   if (name === "findVideoHighlights") {
     const options = { count: args.count as number, length: args.length as number, query: args.query as string | undefined };
     if (typeof args.path === "string") {

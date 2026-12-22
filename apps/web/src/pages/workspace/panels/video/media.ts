@@ -144,6 +144,19 @@ function limiter(slots: number) {
   };
 }
 
+function toBase64(bytes: Uint8Array) {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  return btoa(binary);
+}
+
+/** MJPEG 流切成单张 JPEG：FF D8 FF 只出现在每张图的开头（压缩数据里的 FF 都会填充为 FF 00）。 */
+function splitJpegs(bytes: Uint8Array) {
+  const starts: number[] = [];
+  for (let index = 0; index + 2 < bytes.length; index++) if (bytes[index] === 0xff && bytes[index + 1] === 0xd8 && bytes[index + 2] === 0xff) starts.push(index);
+  return starts.map((start, index) => bytes.subarray(start, starts[index + 1] ?? bytes.length));
+}
+
 function isExists(error: unknown) {
   return axios.isAxiosError<{ data?: { code?: string } }>(error) && (error.response?.status === 409 || error.response?.data?.data?.code === "EEXIST");
 }
@@ -819,12 +832,37 @@ export function createMedia(directory: string) {
           await render(command.outputOptions(["-q:v", "4"]));
         });
       }
-      const bytes = new Uint8Array(await files.read(output));
-      let binary = "";
-      for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-      result.push({ time, data: btoa(binary) });
+      result.push({ time, data: toBase64(new Uint8Array(await files.read(output))) });
     }
     return result;
+  }
+
+  /**
+   * Agent 看一段成片：按导出效果只渲染时间线 [start, end) 的低清 MP4（含字幕、特效、手机界面与混音），
+   * 再一次抽成每秒 `fps` 张、`width` 宽的 JPEG，混音转成单声道 MP3，均以 base64 返回；没有声音时 audio 为 null。
+   * 临时文件固定名覆盖。
+   */
+  async function watchRange(doc: VideoDoc, start: number, end: number, fps: number, width: number, signal?: AbortSignal) {
+    const folder = `${videoFolders.work}/cache`;
+    await ensureDirectory(folder);
+    const factory = await ffmpeg();
+    const clip = `${folder}/watch.mp4`;
+    await queueRender(async () => {
+      await ensureNested(doc, signal);
+      const { command } = await prepare(doc, { format: "mp4", quality: "small", range: { start, end }, scale: Math.min(1, width / doc.width) }, signal);
+      await run(command, clip, signal);
+    });
+    // 所有帧写进一个 MJPEG 流再按 JPEG 起始标记切开，不必逐帧渲染或产生一串临时文件。
+    const frames = `${folder}/watch.mjpeg`;
+    await run(factory(clip).noAudio().videoFilters(`fps=${fps}`).outputOptions(["-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe"]), frames, signal);
+    const images = splitJpegs(new Uint8Array(await files.read(frames))).map((data, index) => ({ time: Math.round((start + index / fps) * 1000) / 1000, data: toBase64(data) }));
+    const sound = `${folder}/watch.mp3`;
+    const audio = await run(factory(clip).noVideo().outputOptions(["-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k"]), sound, signal)
+      .then(async () => toBase64(new Uint8Array(await files.read(sound))), () => {
+        signal?.throwIfAborted();
+        return null;
+      });
+    return { images, audio };
   }
 
   /** 同一次导出共用 PNG，只把本段需要的输入交给 FFmpeg。整条声音在最后一次性混入。 */
@@ -980,5 +1018,5 @@ export function createMedia(directory: string) {
     for (const image of stripUrls) URL.revokeObjectURL(image);
   }
 
-  return { files, url, acquire, probe, clipFor, real, nestedNotes, nestLoop, refreshNested, flatten, setProject, peaksOf, samplesOf, scenesOf, transcriptOf, stemsOf, checkFile, exportJianying, framesOf, colorFramesOf, peekFrames, stripOf, thumbOf, still, convertRecording, importFile, importYoutube, renderFrame, runExport, writeNew, ensureDirectory, dispose };
+  return { files, url, acquire, probe, clipFor, real, nestedNotes, nestLoop, refreshNested, flatten, setProject, peaksOf, samplesOf, scenesOf, transcriptOf, stemsOf, checkFile, exportJianying, framesOf, colorFramesOf, peekFrames, watchRange, stripOf, thumbOf, still, convertRecording, importFile, importYoutube, renderFrame, runExport, writeNew, ensureDirectory, dispose };
 }

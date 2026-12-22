@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 const signaturePrefix = 'codex:';
 const slugOf = model => model.replace(/^codex:/, '');
 
@@ -33,6 +34,15 @@ function mediaPart(b) {
   if (src?.type === 'base64' && src.media_type === 'application/pdf') return { type: 'input_file', filename: 'document.pdf', file_data: `data:application/pdf;base64,${src.data}` };
   if (src?.type === 'text') return { type: 'input_text', text: src.data };
   return null;
+}
+
+// Toonflow's watchVideo leaves its audio as a line `[toonflow-audio:<mp3 path>]` in the tool result (tool results only
+// carry text and images on the way here). Codex hears it as input_audio. Only mp3 files in a toonflowWatch folder are read.
+const audioMarker = /\[toonflow-audio:([^\]\r\n]*toonflowWatch[\\/][\w-]+\.mp3)\]/g;
+function markedAudio(text) {
+  return [...text.matchAll(audioMarker)].flatMap(([, file]) => {
+    try { return [{ type: 'input_audio', audio_url: `data:audio/mpeg;base64,${readFileSync(file).toString('base64')}` }]; } catch { return []; }
+  });
 }
 
 // Claude Code's billing marker is not an instruction.
@@ -112,7 +122,6 @@ export function toResponses(req, effort, cacheKey) {
         case 'tool_result': {
           flush();
           const content = typeof b.content === 'string' ? [{ type: 'text', text: b.content }] : b.content ?? [];
-          const media = content.filter((c) => c.type !== 'text').map(mediaPart).filter(Boolean);
           // The CLI adds the matched schemas to req.tools on the next request. Keep the original
           // search name and its callable alias together even for long plugin tool names.
           const refs = content.filter((c) => c.type === 'tool_reference' && typeof c.tool_name === 'string').map((c) => c.tool_name);
@@ -122,6 +131,7 @@ export function toResponses(req, effort, cacheKey) {
             const name = toCodexName(c.tool_name);
             return [name === c.tool_name ? name : `${c.tool_name} -> ${name}`];
           }).join('\n');
+          const media = [...content.filter((c) => c.type !== 'text').map(mediaPart).filter(Boolean), ...markedAudio(text)];
           input.push({
             type: 'function_call_output',
             call_id: callId(b.tool_use_id),
