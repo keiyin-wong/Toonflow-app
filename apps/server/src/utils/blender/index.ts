@@ -1,5 +1,6 @@
 // 网页版 Blender（HeyPuter/blender-wasm 官方发布包，GPL）装在数据目录的 blender 文件夹，首次使用时下载，不随应用分发。
-// 页面经 /api/blender/app 隔离加载；bridge.py 在网页版 Blender 里执行打开、保存、导出和 MCP 命令。
+// 页面经 /api/blender/app 隔离加载；bridge.py 在网页版 Blender 里执行打开、保存和导出。
+// 本机 Blender 由这里启动；AI 经 MCP for Blender 插件操作它，插件的安装和后台画面渲染在 plugin.ts。
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -10,6 +11,9 @@ import type { Request } from "express";
 import { createReadStream, createWriteStream, existsSync, mkdir, readdir, rename, rm, stat } from "@toonflow/file";
 import conf from "@/utils/conf";
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
+import { launchArgs } from "./plugin";
+
+export { pluginStatus, renderPreview, startPluginInstall } from "./plugin";
 
 // 校验值来自 GitHub Release API（HeyPuter/blender-wasm 1.0.0 的 blender8-1.tar.gz）。
 export const runtimeVersion = "8-1";
@@ -31,7 +35,7 @@ async function newestWindowsBlender() {
 }
 
 /** 本机 Blender：优先环境变量 BLENDER_PATH，其次各系统默认安装位置。 */
-async function findDesktopBlender() {
+export async function findDesktopBlender() {
   const configured = process.env.BLENDER_PATH;
   if (configured && existsSync(configured)) return configured;
   if (process.platform === "win32") return newestWindowsBlender();
@@ -111,7 +115,8 @@ export async function openDesktop(req: Request, path: string) {
   if (!executable) throw Object.assign(new Error("没有找到本机 Blender，请先安装，或用环境变量 BLENDER_PATH 指定位置"), { status: 404 });
   // 节点还没有场景文件时，用本机默认启动场景新建一份；路径走环境变量，不拼进代码。
   const args = existsSync(path) ? [path] : ["--python-expr", "import bpy, os; bpy.ops.wm.save_as_mainfile(filepath=os.environ['TOONFLOW_BLEND'])"];
-  const child = spawn(executable, args, { detached: true, stdio: "ignore", env: { ...process.env, TOONFLOW_BLEND: path } });
+  const child = spawn(executable, [...await launchArgs(), ...args], { detached: true, stdio: "ignore", env: { ...process.env, TOONFLOW_BLEND: path } });
   await new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("spawn", resolve); });
   child.unref();
+  return { path };
 }

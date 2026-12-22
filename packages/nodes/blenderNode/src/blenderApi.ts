@@ -18,9 +18,28 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   return result.data;
 }
 
+export type PluginStatus = {
+  blender: boolean;
+  version?: string;
+  /** uv、插件、白模积木都装好，且 MCP 服务已启用。 */
+  ready?: boolean;
+  install: { phase: "idle" | "running" | "error"; step?: "uv" | "addon" | "blockout" | "enable" | "mcp"; error?: string };
+};
+
 export const getStatus = () => request<BlenderStatus>("status");
+export const getPlugin = () => request<PluginStatus>("plugin");
+export const installPlugin = () => request<void>("plugin", {});
+
+/** 本机 Blender 在后台渲染已保存场景的摄像机画面（JPEG）。 */
+export async function renderPreview(directory: string, path: string, limit?: number) {
+  const response = await fetch("/api/blender/preview", {
+    method: "POST", headers: { "x-toonflow-workspace": "1", "Content-Type": "application/json" }, body: JSON.stringify({ directory, path, limit }),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => undefined) as { message?: string } | undefined)?.message || `渲染画面失败（${response.status}）`);
+  return response.arrayBuffer();
+}
 export const startInstall = () => request<void>("install", {});
-export const openDesktop = (directory: string, path: string) => request<void>("open", { directory, path });
+export const openDesktop = (directory: string, path: string) => request<{ path: string }>("open", { directory, path });
 
 /** 文件的当前版本标识；不存在时返回空字符串。用来发现桌面版 Blender 或其他人保存了新内容。 */
 export async function getFileRevision(directory: string, path: string) {

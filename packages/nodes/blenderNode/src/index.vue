@@ -8,15 +8,29 @@
       <el-button :icon="IconFileImport" :disabled="busy || !!holder" text @click.stop="fileInput?.click()">导入 .blend</el-button>
     </template>
     <div class="blenderContent">
-      <button type="button" class="blenderCover nopan" :disabled="busy" aria-label="打开 Blender 编辑" @dblclick.stop @click.stop="openEditor()">
+      <button type="button" class="blenderCover nopan" :disabled="busy" aria-label="打开 Blender 编辑" @dblclick.stop @click.stop="desktop ? openInDesktop() : openEditor()">
         <img v-if="previewUrl" :src="previewUrl" alt="Blender 场景画面" draggable="false" />
         <icon-brand-blender v-else :size="46" stroke="1.2" />
         <span v-if="workText" class="coverStatus" role="status">{{ workText }}</span>
       </button>
       <div class="blenderActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
-        <el-button type="primary" size="small" :disabled="busy" @click.stop="openEditor()">打开编辑</el-button>
-        <el-button size="small" :icon="IconExternalLink" :disabled="busy" @click.stop="openInDesktop">用 Blender 打开</el-button>
-        <el-switch :modelValue="mcpEnabled" size="small" inlinePrompt activeText="MCP" inactiveText="MCP" title="允许 Agent 和外部 MCP 客户端操作这个场景" aria-label="MCP 开关" @update:modelValue="data.blender = { ...state, mcp: !!$event }" />
+        <template v-if="desktop">
+          <el-button type="primary" size="small" :icon="IconExternalLink" :disabled="busy" @click.stop="openInDesktop">打开</el-button>
+          <el-button size="small" :disabled="busy" title="在浏览器里用网页版 Blender 编辑，较慢" @click.stop="openEditor()">网页版</el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" size="small" :disabled="busy" @click.stop="openEditor()">打开编辑</el-button>
+          <el-button size="small" :icon="IconExternalLink" :disabled="busy" @click.stop="openInDesktop">用 Blender 打开</el-button>
+        </template>
+        <el-switch v-if="desktop" :modelValue="mcpEnabled" size="small" inlinePrompt activeText="AI" inactiveText="AI" title="允许 Agent 打开本节点的 Blender 并操作场景" aria-label="AI 开关" @update:modelValue="data.blender = { ...state, mcp: !!$event }" />
+      </div>
+      <div v-if="desktop && mcpEnabled && plugin && !plugin.ready" class="blenderNotice nodrag nopan" role="status" @pointerdown.stop>
+        <template v-if="plugin.install.phase === 'running'">正在安装 AI 插件：{{ pluginSteps[plugin.install.step ?? "uv"] }}…</template>
+        <template v-else>
+          <span v-if="plugin.install.phase === 'error'" class="blenderError">插件安装失败：{{ plugin.install.error }}</span>
+          <span v-else>AI 操作 Blender 需要 MCP for Blender 插件</span>
+          <el-button link type="primary" size="small" @click.stop="setupPlugin">{{ plugin.install.phase === "error" ? "重试" : "一键安装" }}</el-button>
+        </template>
       </div>
       <div v-if="desktopUpdated" class="blenderNotice nodrag nopan" role="status" @pointerdown.stop>
         场景内容已更新
@@ -26,7 +40,7 @@
     </div>
     <input ref="fileInput" class="fileInput" type="file" accept=".blend,.blend1,.blend2,.blend3" aria-label="选择 .blend 文件" @change="importScene" />
   </nodeSkeleton>
-  <mcpTools v-if="mcpEnabled" :call="callTool" :execute="executeCode" :look="look" :save="saveFromTool" :exportImage="exportImage" :exportVideo="exportVideoJob" :exportModel="exportModelJob" :exportStatus="exportStatus" :cancelExport="cancelExport" :loadScene="loadScene" />
+  <mcpTools v-if="desktop && mcpEnabled" :open="openForAgent" :refresh="refreshForAgent" :loadScene="loadScene" :setVideo="setVideo" />
   <teleport to="body">
     <section v-if="view" class="blenderEditor" :class="{ mini: view === 'mini' }" aria-label="Blender 编辑器" @keydown.stop @wheel.stop @contextmenu.stop>
       <header class="editorHeader">
@@ -69,7 +83,7 @@ import { ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMess
 import { IconBrandBlender, IconDeviceFloppy, IconExternalLink, IconFileExport, IconFileImport, IconMaximize, IconMinimize, IconX } from "@tabler/icons-vue";
 import { nodeEditMessage, nodeSkeleton, uploadNodeFile, useNode, useNodeEditLock, type NodeHandle, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { createSession, type BlenderReply, type BlenderSession } from "./blenderSession";
-import { downloadFile, getFileRevision, getStatus, openDesktop, startInstall } from "./blenderApi";
+import { downloadFile, getFileRevision, getPlugin, getStatus, installPlugin, openDesktop, renderPreview, startInstall, type PluginStatus } from "./blenderApi";
 import mcpTools, { type ExportFormat } from "./mcpTools.vue";
 
 type SceneInfo = { frames: { start: number; end: number; fps: number } };
@@ -108,6 +122,10 @@ const loadingText = ref("");
 const workText = ref("");
 const errorMessage = ref("");
 const desktopUpdated = ref(false);
+/** 服务和浏览器在同一台电脑且装有 Blender：“打开”用本机 Blender，AI 经 MCP for Blender 插件操作。 */
+const desktop = ref(false);
+const plugin = ref<PluginStatus>();
+const pluginSteps = { uv: "安装 uv", addon: "下载并安装插件", blockout: "放入白模积木", enable: "在 Blender 里启用", mcp: "登记 MCP 服务" };
 const exportController = shallowRef<AbortController>();
 const busy = computed(() => !!workText.value);
 
@@ -119,7 +137,6 @@ let releaseClaim: (() => void) | undefined;
 /** 打开场景时文件的版本；保存前比对，避免覆盖桌面版 Blender 或别人的新内容。 */
 let revision = "";
 let saving: Promise<unknown> = Promise.resolve();
-let toolSaveTimer: ReturnType<typeof setTimeout> | undefined;
 let desktopTimer: ReturnType<typeof setInterval> | undefined;
 let disposed = false;
 
@@ -245,7 +262,6 @@ function reset(hide: boolean) {
   ready.value = false;
   sceneChanged.value = writePending.value = false;
   frameUrl.value = "";
-  clearTimeout(toolSaveTimer);
   releaseClaim?.();
   releaseClaim = undefined;
   delete activeEditor.close;
@@ -296,7 +312,6 @@ async function setImage(bytes: ArrayBuffer, mimeType: "image/jpeg" | "image/png"
 /** 保存场景文件；preview 同时更新节点画面。串行执行，避免两次保存交错写同一文件。 */
 function save(preview = true) {
   const next = saving.then(async () => {
-    clearTimeout(toolSaveTimer);
     const image = preview ? await callSession("capture", { view: "camera" }).catch(error => { console.warn("Blender 画面未更新：", error); return undefined; }) : undefined;
     const { bytes } = await callSession("save");
     writePending.value = true;
@@ -314,6 +329,7 @@ function save(preview = true) {
 }
 
 async function exportImage(): Promise<Record<string, unknown>> {
+  if (desktop.value && !session?.running) return { path: await setImage(await renderPreview(directory(), scenePath, 1920), "image/jpeg") };
   await start("mini");
   // ACT: 网页版 EEVEE 的阴影结果与桌面版不一致，只输出视口画面；正式渲染用本机 Blender。
   const { bytes, result } = await callSession("capture", { view: "camera", limit: 1920, kind: "PNG" });
@@ -365,74 +381,6 @@ async function readModel(format: ExportFormat) {
   return (await callSession(format === "blend" ? "save" : "export", format === "blend" ? {} : { kind: format }, 0)).bytes!;
 }
 
-async function exportModel(format: ExportFormat): Promise<Record<string, unknown>> {
-  const content = await readModel(format);
-  return { path: await uploadNodeFile(files.getWorkspaceFiles(), id, new File([content], `scene.${format}`)), bytes: content.byteLength };
-}
-
-// ACT: Agent 调用节点函数最长等 120 秒，长导出改成后台任务：先等一段，没完成就返回 jobId，再用 getExportStatus 取结果。
-type ExportJob = {
-  id: string; kind: "video" | "model"; status: "running" | "done" | "error" | "cancelled"; progress: number; startedAt: number;
-  controller: AbortController; done: Promise<void>; result?: Record<string, unknown>; error?: string;
-};
-const exportJobs = new Map<string, ExportJob>();
-const jobWait = 90000;
-
-function jobInfo(job: ExportJob): Record<string, unknown> {
-  const base = { jobId: job.id, kind: job.kind, status: job.status, progress: job.progress, elapsedSeconds: Math.round((Date.now() - job.startedAt) / 1000) };
-  if (job.status === "done") return { ...base, ...job.result };
-  if (job.status !== "running") return { ...base, error: job.error };
-  return { ...base, hint: "仍在后台导出。用 getExportStatus 传入 jobId 继续等待结果，不要重新调用导出" };
-}
-
-function waitJob(job: ExportJob, signal?: AbortSignal) {
-  // 调用方超时或取消只结束这次等待，导出继续进行。
-  return new Promise<Record<string, unknown>>(resolve => {
-    const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", finish); resolve(jobInfo(job)); };
-    const timer = setTimeout(finish, jobWait);
-    signal?.addEventListener("abort", finish, { once: true });
-    void job.done.then(finish);
-  });
-}
-
-function startJob(kind: ExportJob["kind"], task: (job: ExportJob) => Promise<Record<string, unknown>>) {
-  const running = [...exportJobs.values()].find(job => job.status === "running");
-  if (running) throw new Error(`已有导出在进行（jobId ${running.id}，${running.progress}%），用 getExportStatus 等待结果，或 cancelExport 取消后再导出`);
-  const job: ExportJob = { id: crypto.randomUUID().slice(0, 8), kind, status: "running", progress: 0, startedAt: Date.now(), controller: new AbortController(), done: Promise.resolve() };
-  const aborted = new Promise<never>((_resolve, reject) => job.controller.signal.addEventListener("abort", () => reject(job.controller.signal.reason), { once: true }));
-  job.done = Promise.race([task(job), aborted]).then(result => {
-    Object.assign(job, { status: "done", progress: 100, result });
-  }, error => {
-    Object.assign(job, { status: job.controller.signal.aborted ? "cancelled" : "error", error: readError(error) });
-  });
-  exportJobs.set(job.id, job);
-  // 只保留最近几次的结果。
-  for (const old of [...exportJobs.values()].filter(item => item.status !== "running").slice(0, -5)) exportJobs.delete(old.id);
-  return job;
-}
-
-function exportVideoJob(range: { start?: number; end?: number }, signal?: AbortSignal) {
-  const job = startJob("video", current => exportVideo(range, current.controller.signal, percent => { current.progress = percent; }));
-  return waitJob(job, signal);
-}
-
-function exportModelJob(format: ExportFormat, signal?: AbortSignal) {
-  return waitJob(startJob("model", () => exportModel(format)), signal);
-}
-
-function exportStatus(jobId: string, signal?: AbortSignal) {
-  const job = exportJobs.get(jobId);
-  if (!job) throw new Error(`没有这个导出任务：${jobId}（节点重新加载后任务会丢失，请重新导出）`);
-  return job.status === "running" ? waitJob(job, signal) : Promise.resolve(jobInfo(job));
-}
-
-function cancelExport(jobId: string) {
-  const job = exportJobs.get(jobId);
-  if (!job) throw new Error(`没有这个导出任务：${jobId}`);
-  if (job.status === "running") job.controller.abort(new Error("已取消导出"));
-  return jobInfo(job);
-}
-
 function runExport(command: string) {
   const wasOpen = !!view.value;
   void run("正在导出", async () => {
@@ -444,40 +392,50 @@ function runExport(command: string) {
   });
 }
 
-async function callTool(name: string, args?: Record<string, unknown>) {
+/** 节点画面：本机有 Blender 时后台渲染已保存的场景（约 3 秒），否则启动网页版截取。 */
+async function updatePreview() {
+  desktopUpdated.value = false;
+  if (desktop.value && !session?.running) return setImage(await renderPreview(directory(), scenePath), "image/jpeg");
   await start("mini");
-  return (await callSession(name, args)).result;
-}
-
-async function executeCode(code: string) {
-  await start("mini");
-  const { result } = await callSession("execute", { code }, 110000);
-  // 连续执行多段代码时只在停下后存一次。
-  clearTimeout(toolSaveTimer);
-  toolSaveTimer = setTimeout(() => void run("正在保存", () => save()), 2500);
-  return result;
-}
-
-async function look(direction: "camera" | "viewport", maxSize: number) {
-  await start("mini");
-  const { bytes, result } = await callSession("capture", { view: direction, limit: maxSize });
-  const path = `assets/${id}/look.jpg`;
-  await files.getWorkspaceFiles().write(path, bytes!);
-  return { path, width: result.width, height: result.height, view: result.camera ? "camera" : "viewport" };
-}
-
-async function saveFromTool() {
-  await start("mini");
-  await save();
-  return { path: scenePath };
+  const { bytes } = await callSession("capture", { view: "camera" });
+  const path = await setImage(bytes!, "image/jpeg");
+  session?.close();
+  return path;
 }
 
 function refreshPreview() {
-  void run("正在更新画面", async () => {
-    await start("mini");
-    const { bytes } = await callSession("capture", { view: "camera" });
-    await setImage(bytes!, "image/jpeg");
-    session?.close();
+  void run("正在更新画面", updatePreview);
+}
+
+async function refreshForAgent() {
+  if (!state.value.path) throw new Error("节点还没有场景文件，先调用 openBlender");
+  return { path: await updatePreview() };
+}
+
+async function loadPlugin() {
+  plugin.value = await getPlugin();
+  while (plugin.value.install.phase === "running" && !disposed) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    plugin.value = await getPlugin();
+  }
+  return plugin.value;
+}
+
+async function setupPlugin() {
+  const confirmed = await ElMessageBox.confirm("将安装社区开源插件 MCP for Blender（GPL），让 AI 能操作本机 Blender：没有 uv 时先安装 uv，再从网络下载插件装进 Blender，并在设置里登记 MCP 服务。需要联网，约 1–3 分钟。", "安装 AI 插件", { confirmButtonText: "安装", cancelButtonText: "取消" }).then(() => true, () => false);
+  if (!confirmed) return;
+  try {
+    await installPlugin();
+    const result = await loadPlugin();
+    if (result.ready) ElMessage.success("AI 插件已装好。已打开的 Blender 需要关闭后重新打开，Agent 新开对话后可用");
+  } catch (error) { errorMessage.value = readError(error); }
+}
+
+/** 打开本机 Blender 后，每次保存都自动更新节点画面。 */
+function watchScene() {
+  watchDesktop(() => getFileRevision(directory(), scenePath), async () => {
+    if (session) return;
+    await updatePreview().catch(error => { errorMessage.value = `更新画面失败：${readError(error)}`; });
   });
 }
 
@@ -497,6 +455,33 @@ function watchDesktop(read: () => Promise<string>, onChange: () => Promise<void>
   }, 2000);
 }
 
+async function openForAgent() {
+  await adopted;
+  if (holder.value) throw new Error(nodeEditMessage(holder.value));
+  if (session?.running) await closeEditor(true);
+  if (!state.value.path) {
+    const workspace = files.getWorkspaceFiles();
+    for (const path of ["assets", `assets/${id}`]) await workspace.mkdir(path).catch(() => {});
+    data.value.blender = { ...state.value, owner: id, path: scenePath };
+  }
+  const { path } = await openDesktop(directory(), scenePath);
+  watchScene();
+  const status = plugin.value?.ready ? plugin.value : await loadPlugin();
+  return {
+    scene: path, videoDirectory: path.replace(/[\\/][^\\/]+$/, ""), pluginReady: !!status.ready,
+    next: status.ready ? "等几秒让 Blender 打开，然后用 MCP for Blender 的 execute_blender_code 执行 print(bpy.data.filepath) 确认是 scene；改完执行 bpy.ops.wm.save_mainfile()"
+      : "MCP for Blender 插件还没装好：请用户在节点上点“一键安装”，装好后关闭 Blender 再调用 openBlender",
+  };
+}
+
+async function setVideo(path: string) {
+  const head = new Uint8Array((await files.getWorkspaceFiles().read(path) as ArrayBuffer).slice(4, 8));
+  if (new TextDecoder().decode(head) !== "ftyp") throw new Error(`${path} 不是有效的 MP4 文件`);
+  outputs.value = { ...outputs.value, video: { dataType: "VIDEO", value: { url: path, mimeType: "video/mp4" } } };
+  node.data.outputs = { ...node.data.outputs, ...outputs.value };
+  return { path };
+}
+
 async function openInDesktop() {
   type FilePicker = (options: object) => Promise<FileSystemFileHandle>;
   const picker = (window as Window & { showSaveFilePicker?: FilePicker }).showSaveFilePicker;
@@ -513,8 +498,8 @@ async function openInDesktop() {
         data.value.blender = { ...state.value, owner: id, path: scenePath };
       }
       await openDesktop(directory(), scenePath);
-      watchDesktop(() => getFileRevision(directory(), scenePath), () => { if (!session) desktopUpdated.value = true; });
-      ElMessage.success("已在本机 Blender 打开，保存后节点会自动使用新内容");
+      watchScene();
+      ElMessage.success("已在本机 Blender 打开，保存后节点画面会自动更新");
       return;
     }
     // Toonflow 跑在另一台电脑上，浏览器不能直接启动程序：存一份到本机，双击打开；之后每次保存自动传回。
@@ -549,7 +534,6 @@ function isBlend(head: Uint8Array) {
 async function loadScene(path: string) {
   if (path === scenePath) throw new Error("这就是本节点自己的场景文件");
   if (busy.value) throw new Error(`节点正在${workText.value}，稍后再试`);
-  if ([...exportJobs.values()].some(job => job.status === "running")) throw new Error("导出进行中，完成或取消后再替换场景");
   const content = await files.getWorkspaceFiles().read(path) as ArrayBuffer;
   if (!isBlend(new Uint8Array(content.slice(0, 7)))) throw new Error(`${path} 不是有效的 .blend 文件`);
   await adopted;
@@ -589,14 +573,20 @@ nodeEvent.on("delete", () => session?.close());
 
 // 崩溃或断电时最多丢失两分钟的改动。
 const autosaveTimer = setInterval(() => { if (session?.running && dirty.value && !busy.value && !document.hidden) void save(false).catch(error => { errorMessage.value = readError(error); }); }, 120000);
-onMounted(() => void nextTick(() => { if (state.value.path && !outputs.value.image) desktopUpdated.value = true; }));
+onMounted(() => void nextTick(async () => {
+  desktop.value = await getStatus().then(status => status.desktop, () => false);
+  if (desktop.value) void loadPlugin().catch(error => console.warn("读取 Blender 插件状态失败：", error));
+  if (state.value.path && !outputs.value.image) {
+    if (desktop.value) await adopted.then(() => run("正在更新画面", updatePreview)).catch(() => {});
+    else desktopUpdated.value = true;
+  }
+}));
 function warnUnsaved(event: BeforeUnloadEvent) { if (dirty.value) event.preventDefault(); }
 function closeSession() { session?.close(); }
 window.addEventListener("beforeunload", warnUnsaved);
 window.addEventListener("pagehide", closeSession);
 onBeforeUnmount(() => {
   disposed = true;
-  for (const job of exportJobs.values()) if (job.status === "running") job.controller.abort(new Error("节点已关闭"));
   window.removeEventListener("beforeunload", warnUnsaved);
   window.removeEventListener("pagehide", closeSession);
   clearInterval(autosaveTimer);
