@@ -69,6 +69,8 @@ const MCP_NAME = 'tf';
 const PREFIX = `mcp__${MCP_NAME}__`;
 // Used only when Claude Code cannot be asked for its list.
 const MODELS = [
+  ['claude-opus-5-6', 'Claude Opus 5.6'],
+  ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
   ['claude-opus-5-5', 'Claude Opus 5.5'],
   ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
   ['claude-haiku-5-5', 'Claude Haiku 5.5'],
@@ -76,16 +78,22 @@ const MODELS = [
 ];
 let claudeModels = null;
 
-/** The models the subscription offers, as Claude Code reports them; aliases (opus, fable…) get their full id from the display name. */
+/** `claude-opus-5-6` → `Claude Opus 5.6`; an id without a version keeps Claude Code's own name. */
+function claudeModelName(id, displayName) {
+  const [, family, version, large] = id.match(/^claude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?(\[1m\])?$/) ?? [];
+  return family ? `Claude ${family[0].toUpperCase()}${family.slice(1)} ${version.replace('-', '.')}${large ? ' (1M)' : ''}` : `Claude ${displayName}`;
+}
+
+/** The models the subscription offers, as Claude Code reports them; aliases (opus, fable…) name the version they stand for in `resolvedModel`. */
 async function listClaudeModels() {
   if (claudeModels) return claudeModels;
   const abortController = new AbortController();
   const q = query({ prompt: (async function* () { await new Promise(() => {}); })(), options: { ...CLAUDE_OPTIONS, settingSources: [], tools: [], persistSession: false, abortController } });
   try {
-    const list = (await q.supportedModels()).filter((m) => m.value !== 'default').map((m) => [
-      m.value.startsWith('claude-') ? m.value : `claude-${m.displayName.toLowerCase().replace(/[\s.]+/g, '-')}`,
-      `Claude ${m.displayName}`,
-    ]);
+    const list = (await q.supportedModels()).filter((m) => m.value !== 'default').map((m) => {
+      const id = m.resolvedModel ?? (m.value.startsWith('claude-') ? m.value : `claude-${m.displayName.toLowerCase().replace(/[\s.]+/g, '-')}`);
+      return [id, claudeModelName(id, m.displayName)];
+    });
     claudeModels = [...new Map(list).entries()];
   } catch (err) {
     log(`! 读取 Claude 模型列表失败，使用内置列表：${err?.message || err}`);
@@ -352,6 +360,8 @@ function onStreamEvent(session, e) {
   const { msg, map, partialJson, open, emit } = turn;
   if (e.type === 'message_start') {
     if (turn.stream && !turn.res.headersSent) { turn.res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); keepAlive(turn.res); }
+    // The model that really answers, as Anthropic's API names it, not an echo of the request.
+    if (e.message?.model && !isCodexModel(msg.model) && !isGeminiModel(msg.model)) msg.model = e.message.model;
     msg.usage = { ...msg.usage, ...(e.message?.usage || {}) };
     emit('message_start', { type: 'message_start', message: { ...msg, content: [], usage: msg.usage } });
   } else if (e.type === 'content_block_start') {
@@ -399,7 +409,7 @@ function finishTurn(session, turn) {
     session.resultDue = true;
     session.settled = new Promise((r) => { session.settle = r; });
   }
-  log(`← ${msg.stop_reason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s cacheRead=${msg.usage.cache_read_input_tokens ?? 0} cacheWrite=${msg.usage.cache_creation_input_tokens ?? 0}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
+  log(`← ${msg.model} ${msg.stop_reason} ${((Date.now() - turn.started) / 1000).toFixed(1)}s cacheRead=${msg.usage.cache_read_input_tokens ?? 0} cacheWrite=${msg.usage.cache_creation_input_tokens ?? 0}${called.length ? ` tools: ${called.map((b) => b.name).join(', ')}` : ''}`);
   if (stream) res.end();
   else {
     res.writeHead(200, { 'content-type': 'application/json' });

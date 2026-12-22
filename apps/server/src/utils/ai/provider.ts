@@ -70,7 +70,12 @@ export function getConfiguredProviders() {
   return [...(account ? [account] : []), ...(Array.isArray(providers) ? providers.filter(item => typeof item?.id !== "string" || item.id.toLowerCase() !== "toonflow") : [])];
 }
 
-const builtinModels: Model<KnownApi>[] = getBuiltinProviders().flatMap(provider => getBuiltinModels(provider));
+const catalogModels: Model<KnownApi>[] = getBuiltinProviders().flatMap(provider => getBuiltinModels(provider));
+// ACT: Pi 0.85.1 目录未收录 Claude 5.6，沿用 Opus 5 的能力；思考始终开启，只接受自适应思考加 effort，发送 disabled 或 token 预算会返回 400。
+// Pi 升级到已收录的版本后删除。
+const claude56Models = ["claude-opus-5-6", "claude-sonnet-5-6"];
+const builtinModels = [...catalogModels, ...catalogModels.filter(item => item.provider === "anthropic" && item.id === "claude-opus-5")
+  .flatMap(item => claude56Models.map(id => ({ ...item, id, name: id, thinkingLevelMap: { ...item.thinkingLevelMap, minimal: null } })))];
 
 export function getModelReasoning(providerId: string, model: z.infer<typeof providerSchema>["models"][number], protocol: string) {
   const matches = builtinModels.filter(item => item.id === model.id);
@@ -96,7 +101,7 @@ export function getModelReasoning(providerId: string, model: z.infer<typeof prov
     if (wire != null) thinkingLevelMap[level] = wire;
   }
   // ACT: 显式接口值声明使用 Anthropic effort 协议，避免 SDK 将映射值改为 token 预算。
-  const compat = protocol === "anthropic-messages" && efforts
+  const compat = protocol === "anthropic-messages" && (efforts || claude56Models.includes(model.id))
     ? { ...base?.compat, forceAdaptiveThinking: true, supportsMidConvoEffort: false }
     : base?.compat;
   return { reasoning, thinkingLevelMap, reasoningLevels, compat };
