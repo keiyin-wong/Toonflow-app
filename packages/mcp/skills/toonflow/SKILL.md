@@ -49,6 +49,16 @@ description: 通过 Toonflow MCP 操作工作区、实时画布、节点、文�
 - 使用节点提供的 `node:getGenerationStatus` 确认完成、输出路径或错误；需要停止时调用 `node:cancelGeneration`，参数以节点返回的 schema 为准。其他节点未暴露这些能力时，如实报告已开始和当前可见结果，不反复触发生成充当查询。
 - 失败时先读取错误并修正原因。网络超时不能证明任务未提交；重试前先确认当前状态，避免重复生成导致额外消耗算力。
 
+## 制作 Blender 预演
+
+- 仅在用户明确要求白模或 Blender 预演时执行。Toonflow MCP 只提供 Blender 节点及其函数，不提供 `execute_blender_code`、`look` 等场景工具；这些工具来自客户端自己配置的 `blender` MCP 服务（`uvx mcp-for-blender`）。缺少时告诉用户需要添加并停止，不改用其他方式代替。
+- 先用 `skillOperator` 的 `list` 确认有 `v118workflow`，再用 `read` 读取其 `SKILL.md` 和 `references/blenderPrevis.md`，按其中的步骤和停点执行。列表中没有时，告诉用户该技能未安装或未启用，不凭记忆代替。
+- 从 `availableNodeTypes` 查到 Blender 节点的真实类型，用 `addNode` 新建，再用 `getNodeTools` 查询函数。查不到 `node:openBlender` 时，请用户检查浏览器与 Toonflow 是否在同一台电脑、是否装有 Blender、节点上的 AI 开关是否打开。
+- `node:openBlender` 每次都会启动新的 Blender，而插件端口同一时间只由一个 Blender 占用。调用前先确认没有其他 Blender 窗口；有则请用户保存，征得同意后再关闭。返回的 `pluginReady` 为 `false` 时，请用户在节点上点“一键安装”，装好后关闭 Blender 再重新调用。
+- Blender 打开后、做任何修改前，先用 `execute_blender_code` 执行 `print(bpy.data.filepath)`，与返回的 `scene` 比较（忽略斜杠方向）。不是同一文件就停止并告诉用户，不在错误的场景里操作。
+- 修改后执行 `bpy.ops.wm.save_mainfile()`，不保存则节点画面不会更新。将 MP4 渲染到返回的 `videoDirectory`，再把绝对路径换算为工作区相对路径（形如 `assets/<节点ID>/运镜.mp4`）传给 `node:setVideo`；该函数不接受绝对路径。
+- 同一时间只由一个 AI 操作 Blender，包括 Toonflow 内置 Agent；其他 AI 只做规划或检查。
+
 ## 文件与文档
 
 - 文件工具的路径相对于绑定的工作区；以工具返回的规范化目录为准。
