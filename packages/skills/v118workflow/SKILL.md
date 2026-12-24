@@ -2,7 +2,7 @@
 name: v118workflow
 description: 融合 Toonflow v1.1.8 的编剧方法、12 类叙事技法、11 种美术风格及资产、分镜、图像和视频提示词知识，将小说或剧本逐阶段制作并确认。统一维护剧本画布、资产画布和每集制作画布，用户要求时可做 Blender 白模预演；用于旧版流程复现、分集制作或续作，讨论或编辑技能本身时不启动制作。
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   displayName: v1.1.8 分集制作流程
   author: Toonflow
   github: https://github.com/HBAI-Ltd/Toonflow-app
@@ -55,7 +55,7 @@ metadata:
 | 3 | [改编策略](references/adaptationStrategy.md) | 剧本画布：改编原则与边界；确认取舍 |
 | 4 | [逐集剧本](references/episodeScript.md) | 剧本画布：本集完整剧本；默认一集一确认，再决定续写哪集 |
 | 5 | [基础资产提取](references/baseAssets.md) | 资产画布：角色/场景/道具及出场集；确认复用、新建与视觉设定 |
-| 6 | [资产图片制作](references/generateAssets.md) | 资产画布：基础资产提示词与图片；先确认生成方案，再确认采用图片；角色先确认正面定稿图，再生成三视图 |
+| 6 | [资产图片制作](references/generateAssets.md) | 资产画布：先确认生成方案，再确认采用图片；角色先确认正面定稿图，再生成所选角色卡：A 标准四格（默认）或 B 单脸三格（仅正面身体去头，背影保留头发） |
 | 7 | [导演规划](references/directorPlan.md) | 当前集画布：分场、台词统计、情绪、过渡与注意事项 |
 | 8 | [衍生资产分析](references/deriveAssets.md) | 资产画布：本集衍生清单与父资产；确认全部、部分、调整或跳过 |
 | 9 | [资产图片制作](references/generateAssets.md) | 资产画布：已选衍生图片；无衍生需求时明确记录跳过 |
