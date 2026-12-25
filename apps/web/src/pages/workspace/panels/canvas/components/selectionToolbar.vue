@@ -80,6 +80,7 @@ import {
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 import { finishGroupDrag, getSelectionRoots, getSelectionTree } from "../selectionNodes";
 import { arrangeSelection, type ArrangeSelectionMode } from "../arrangeSelection";
+import { groupSelection, ungroupSelection } from "../groupSelection";
 import { remapNodeReferences } from "../canvasFiles";
 
 const props = defineProps<{
@@ -188,62 +189,6 @@ async function duplicateNodes(selection: GraphNode[], signal: AbortSignal, withE
   flow.addNodes(copies);
   flow.addEdges(edges);
   return { ids, rootIds: roots.map(node => ids.get(node.id)!) };
-}
-
-function groupNodes(selection: GraphNode[]) {
-  const roots = getSelectionRoots(selection, flow.getNodes.value);
-  if (!roots.length) return [];
-  const rootIds = new Set(roots.map(node => node.id));
-  const bounds = getRectOfNodes(roots);
-  const parentNode = roots.every(node => node.parentNode === roots[0]!.parentNode) ? roots[0]!.parentNode : undefined;
-  const parentPosition = flow.findNode(parentNode)?.computedPosition ?? { x: 0, y: 0 };
-  const position = { x: bounds.x - 24, y: bounds.y - 40 };
-  const id = crypto.randomUUID();
-  const group: Node = {
-    id,
-    type: "canvasGroup",
-    parentNode,
-    position: { x: position.x - parentPosition.x, y: position.y - parentPosition.y },
-    style: { width: `${bounds.width + 48}px`, height: `${bounds.height + 64}px` },
-    connectable: false,
-    expandParent: false,
-    data: { label: "分组" },
-  };
-  const nodes: Node[] = flow.getNodes.value.map(node => rootIds.has(node.id) ? {
-    ...node,
-    parentNode: id,
-    position: { x: node.computedPosition.x - position.x, y: node.computedPosition.y - position.y },
-    extent: undefined,
-    expandParent: false,
-  } : node);
-  nodes.splice(nodes.findIndex(node => rootIds.has(node.id)), 0, group);
-  flow.setNodes(nodes);
-  return [id];
-}
-
-function ungroupNodes(selection: GraphNode[]) {
-  const groups = new Map(selection.filter(node => node.type === "canvasGroup").map(node => [node.id, node]));
-  const promoted: string[] = [];
-  for (const node of flow.getNodes.value) {
-    if (!node.parentNode || !groups.has(node.parentNode) || groups.has(node.id)) continue;
-    const visited = new Set<string>();
-    let parentNode: string | undefined = node.parentNode;
-    while (parentNode && groups.has(parentNode) && !visited.has(parentNode)) {
-      visited.add(parentNode);
-      parentNode = groups.get(parentNode)!.parentNode;
-    }
-    if (parentNode && visited.has(parentNode)) parentNode = undefined;
-    const parentPosition = flow.findNode(parentNode)?.computedPosition ?? { x: 0, y: 0 };
-    flow.updateNode(node.id, {
-      parentNode,
-      position: { x: node.computedPosition.x - parentPosition.x, y: node.computedPosition.y - parentPosition.y },
-      extent: undefined,
-      expandParent: false,
-    });
-    promoted.push(node.id);
-  }
-  flow.removeNodes([...groups.keys()], true, false);
-  return [...selection.filter(node => !groups.has(node.id)).map(node => node.id), ...promoted];
 }
 
 function mergeGroups(selection: GraphNode[]) {
@@ -366,8 +311,8 @@ async function operate(command: "duplicate" | "group" | "ungroup" | "mergeGroup"
       signal.throwIfAborted();
       if (command === "duplicate" || command === "group" || command === "ungroup" || command === "mergeGroup") {
         const ids = command === "duplicate" ? (await duplicateNodes(selection, signal)).rootIds
-          : command === "group" ? groupNodes(selection)
-          : command === "mergeGroup" ? mergeGroups(selection) : ungroupNodes(selection);
+          : command === "group" ? groupSelection(flow, selection)
+          : command === "mergeGroup" ? mergeGroups(selection) : ungroupSelection(flow, selection);
         await selectNodes(ids, signal);
       } else {
         arrangeSelection(flow, selection, command);

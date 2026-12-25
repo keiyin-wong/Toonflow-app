@@ -1,4 +1,4 @@
-import type { GraphNode } from "@vue-flow/core";
+import type { GraphNode, XYPosition } from "@vue-flow/core";
 
 export function getSelectionRoots(selection: GraphNode[], nodes: GraphNode[]) {
   const selected = new Map(selection.map(node => [node.id, node]));
@@ -36,6 +36,23 @@ export function getSelectionTree(selection: GraphNode[], nodes: GraphNode[]) {
   return result;
 }
 
+export function getAncestors(node: GraphNode, byId: Map<string, GraphNode>) {
+  const result: GraphNode[] = [];
+  const visited = new Set([node.id]);
+  let parent = byId.get(node.parentNode ?? "");
+  while (parent && !visited.has(parent.id)) {
+    visited.add(parent.id);
+    result.push(parent);
+    parent = byId.get(parent.parentNode ?? "");
+  }
+  return result;
+}
+
+/** 更换父节点所需的字段；position 与 origin 都是画布坐标，节点在画布上的位置不变。 */
+export function getParentFields(position: XYPosition, parentNode?: string, origin: XYPosition = { x: 0, y: 0 }) {
+  return { parentNode, position: { x: position.x - origin.x, y: position.y - origin.y }, extent: undefined, expandParent: false };
+}
+
 export function fitGroupBounds(nodes: GraphNode[], groups: Set<GraphNode>) {
   for (const group of getSelectionTree([...groups], nodes).reverse()) {
     if (!groups.has(group)) continue;
@@ -43,9 +60,10 @@ export function fitGroupBounds(nodes: GraphNode[], groups: Set<GraphNode>) {
     if (!children.length || children.some(node => !node.dimensions.width || !node.dimensions.height)) continue;
     const left = Math.min(...children.map(node => node.position.x)) - 24;
     const top = Math.min(...children.map(node => node.position.y)) - 40;
-    const width = Math.max(...children.map(node => node.position.x + node.dimensions.width)) - left + 24;
-    const height = Math.max(...children.map(node => node.position.y + node.dimensions.height)) - top + 24;
-    if (left || top) {
+    // 浏览器只测量整数尺寸；取整并忽略浮点误差，避免测量后反复贴合，使撤销失效。
+    const width = Math.round(Math.max(...children.map(node => node.position.x + node.dimensions.width)) - left + 24);
+    const height = Math.round(Math.max(...children.map(node => node.position.y + node.dimensions.height)) - top + 24);
+    if (Math.abs(left) > 0.01 || Math.abs(top) > 0.01) {
       group.position = { x: group.position.x + left, y: group.position.y + top };
       for (const child of children) child.position = { x: child.position.x - left, y: child.position.y - top };
     }
@@ -58,17 +76,7 @@ export function fitGroupBounds(nodes: GraphNode[], groups: Set<GraphNode>) {
 export function finishGroupDrag(nodes: GraphNode[], draggedNodes: GraphNode[]) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const affected = new Set<GraphNode>();
-  function ancestors(node: GraphNode) {
-    const result: GraphNode[] = [];
-    const visited = new Set([node.id]);
-    let parent = byId.get(node.parentNode ?? "");
-    while (parent && !visited.has(parent.id)) {
-      visited.add(parent.id);
-      result.push(parent);
-      parent = byId.get(parent.parentNode ?? "");
-    }
-    return result;
-  }
+  const ancestors = (node: GraphNode) => getAncestors(node, byId);
   // 所有归属判断使用松手时的矩形，避免先贴合的组吸收原本不相交的节点。
   const rectangles = new Map(nodes.map(node => {
     const parents = ancestors(node);
@@ -98,12 +106,7 @@ export function finishGroupDrag(nodes: GraphNode[], draggedNodes: GraphNode[]) {
       return group !== node && intersects(node, group) && !parents.includes(node) && (!retainsParent || parents.includes(parent));
     }) ?? (retainsParent ? parent : undefined);
     if (target === parent || (!target && parent?.type !== "canvasGroup")) continue;
-    const position = rectangles.get(node.id)!;
-    const parentPosition = target ? rectangles.get(target.id)! : { x: 0, y: 0 };
-    node.parentNode = target?.id;
-    node.position = { x: position.x - parentPosition.x, y: position.y - parentPosition.y };
-    node.extent = undefined;
-    node.expandParent = false;
+    Object.assign(node, getParentFields(rectangles.get(node.id)!, target?.id, target && rectangles.get(target.id)));
     reparented = true;
     ancestors(node).filter(ancestor => ancestor.type === "canvasGroup").forEach(ancestor => affected.add(ancestor));
   }

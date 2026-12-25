@@ -14,11 +14,13 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
 import { claimAction, claimNode, nodeEditor } from "@/lib/share/session";
 import { arrangeCanvas } from "./arrangeCanvas";
+import { changeGroup } from "./groupSelection";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
 
 export function useCanvasTools(options: {
   availableNodes: Ref<{ type: string; label: string }[]>;
   flushSave(): Promise<void>;
+  batchHistory(action: () => Promise<void>): Promise<void>;
   reloadPlugin(type: "node" | "tool", name: string): Promise<void>;
   menu(): {
     getCanvases(signal?: AbortSignal): Promise<{ id: string; name: string }[]>;
@@ -306,6 +308,19 @@ export function useCanvasTools(options: {
         await nextTick();
         const selected = flow.getSelectedNodes.value;
         return { selectedNodeIds: selected.slice(0, 100).map(node => node.id), selectedCount: selected.length, truncated: selected.length > 100 };
+      }
+      case "groupNodes": {
+        const { action, groupId, nodeIds = [], label } = canvasSchemas.groupNodes.parse(request.args);
+        nodeIds.forEach(findNode);
+        await nextTick();
+        flow.updateNodeInternals(nodeIds);
+        await nextTick();
+        signal.throwIfAborted();
+        let result: ReturnType<typeof changeGroup> | undefined;
+        await options.batchHistory(async () => {
+          result = changeGroup(flow, action, nodeIds.map(findNode), groupId === undefined ? undefined : findNode(groupId), label);
+        });
+        return result;
       }
       case "arrangeCanvas": {
         canvasSchemas.arrangeCanvas.parse(request.args);

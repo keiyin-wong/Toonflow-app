@@ -78,6 +78,7 @@ metadata:
 | `connectNodes` | `{ connections: [{ source, sourceHandle, target, targetHandle }] }` | 批量连接输出与输入端口，返回 `{ edges }`。完全相同的连接已存在时返回已有边。 |
 | `deleteEdges` | `{ edgeIds: [...] }` | 删除指定连线，返回 `edgeIds` 及关联节点信息 `nodes`。 |
 | `selectNodes` | `{ nodeIds: [...] }` | 替换当前选择，返回 `selectedCount`、最多 100 项 `selectedNodeIds` 和 `truncated`；空数组取消节点选择。 |
+| `groupNodes` | `{ action: "group" \| "ungroup", groupId?, nodeIds?, label? }` | `group` 将 `nodeIds` 组成新分组，传 `groupId` 则加入该分组；`ungroup` 解散 `groupId`，传 `nodeIds` 则只移出这些节点。节点位置和连线不变，返回 `groupId` 和 `nodeCount`。分组内节点的读取结果带 `groupId`，其 `position` 相对分组。 |
 | `arrangeCanvas` | `{}` | 整理整个当前画布：按真实节点尺寸与连线将顶层节点从左到右排列，子节点随父节点移动，并自动适配视口。返回 `arrangedCount`、最多 100 项 `arrangedNodeIds`、`truncated` 和 `viewport`；不改内容、连线或选择，不触发生成。 |
 | `fitCanvas` | `{ nodeIds?: [...] }` | 调整视口，返回 `fitted`、`viewport`、`nodeCount` 和 `truncated`；传入 `nodeIds` 时另返回最多 100 项 `nodeIds`，省略时展示全部节点。 |
 

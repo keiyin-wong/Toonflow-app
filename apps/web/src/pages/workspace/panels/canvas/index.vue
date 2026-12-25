@@ -436,6 +436,7 @@ async function selectAsset(entry: { name: string; path: string; type: string }) 
 const { createCanvasContext, getNodeRevision } = useCanvasTools({
   availableNodes,
   flushSave: flushCanvasSave,
+  batchHistory: canvasHistory.batch,
   async reloadPlugin(type, name) {
     const event = new CustomEvent("toonflow:plugin-installed", { detail: { type, name } });
     // ACT: 当前画布等待目标节点加载，其他监听者仍通过安装事件刷新，避免本画布重复请求。

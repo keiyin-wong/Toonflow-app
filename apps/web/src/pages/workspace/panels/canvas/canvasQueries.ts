@@ -1,7 +1,7 @@
 import { canvasSchemas, isNodeToolAllowed, type CanvasToolCall, type NodeToolPermissions } from "@toonflow/tool-canvas/runtime";
 import type { NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
 
-type CanvasNode = { id: string; type?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };
+type CanvasNode = { id: string; type?: string; parentNode?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };
 type CanvasEdge = { id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null };
 type ValueOptions = { textOffset: number; textLimit: number; valueOffset: number; valueLimit: number };
 type OmittedValue = { path: string[]; reason: string; total?: number; nextOffset?: number };
@@ -124,7 +124,7 @@ function projectValue(value: unknown, options: ValueOptions, path: string[] = []
 
 export function canvasNodeSummary(node: CanvasNode) {
   const label = typeof node.data.label === "string" ? node.data.label : typeof node.label === "string" ? node.label : node.id;
-  return { id: node.id, type: node.type, label: label.slice(0, 512), ...(label.length > 512 ? { labelTruncated: true } : {}), selected: !!node.selected };
+  return { id: node.id, type: node.type, label: label.slice(0, 512), ...(label.length > 512 ? { labelTruncated: true } : {}), selected: !!node.selected, ...(node.parentNode ? { groupId: node.parentNode } : {}) };
 }
 
 export function canvasEdgeSummary(edge: CanvasEdge) {
@@ -273,7 +273,7 @@ export function createCanvasQueries(source: {
               : args.fields.slice(item.nextOffset ?? 0).map(field => ({ path: [field], reason: "budget" })));
           }
           const value = args.path ? { id: node.id, path, value: preview.value, truncated: preview.truncated }
-            : { id: node.id, ...(preview.value as object), selected: summary.selected, truncated: preview.truncated };
+            : { id: node.id, ...(preview.value as object), selected: summary.selected, ...(summary.groupId ? { groupId: summary.groupId } : {}), truncated: preview.truncated };
           if (!append(value)) break;
           offset++;
         }

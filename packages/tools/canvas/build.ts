@@ -17,6 +17,6 @@ deleteNodes、moveNodes、renameNodes、connectNodes、deleteEdges 均一次接�
   configRules: [],
   components: Object.fromEntries([
     "addNode", "moveNodes", "renameNodes", "nodeTools", "connectNodes",
-    "deleteEdges", "selectNodes", "arrangeCanvas", "fitCanvas",
+    "deleteEdges", "selectNodes", "groupNodes", "arrangeCanvas", "fitCanvas",
   ].map(name => [name, "src/nodeFocusCard.vue"])),
 }, import.meta.url);

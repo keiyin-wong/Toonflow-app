@@ -7407,6 +7407,15 @@
     "apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts",
     "apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts"
   ],
+  "节点不是分组：{0}": [
+    "apps/web/src/pages/workspace/panels/canvas/groupSelection.ts"
+  ],
+  "节点不允许分组：{0}": [
+    "apps/web/src/pages/workspace/panels/canvas/groupSelection.ts"
+  ],
+  "节点不在分组 {0} 中：{1}": [
+    "apps/web/src/pages/workspace/panels/canvas/groupSelection.ts"
+  ],
   "未知画布查询": [
     "apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts"
   ],
@@ -12743,6 +12752,9 @@
   ],
   "不支持的消费统计分组方式": [
     "apps/server/src/utils/channel/toonflow.ts"
+  ],
+  "不能将分组放入自身或其子分组：{0}": [
+    "apps/web/src/pages/workspace/panels/canvas/groupSelection.ts"
   ],
   "消费统计响应格式不正确": [
     "apps/server/src/utils/channel/toonflow.ts"
