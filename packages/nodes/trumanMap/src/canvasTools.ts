@@ -77,7 +77,7 @@ export function createCanvasTools(flow: Flow, selfId: string, readText?: (path: 
     },
     {
       name: "canvasCall",
-      description: "调用画布上某个节点的函数，name 和 args 按 canvasFunctions 返回的原样填写。例：改提示词 node:setPrompt，再 node:generateImage 重新生成，之后用 node:getGenerationStatus 查结果。生成会用掉用户的额度，只在用户要求修改或重做时调用生成。",
+      description: "调用画布上某个节点的函数，name 和 args 按 canvasFunctions 返回的原样填写。例：改提示词 node:setPrompt，再 node:generateImage 重新生成，之后用 node:getGenerationStatus 传 wait: true 等待结果。生成会用掉用户的额度，只在用户要求修改或重做时调用生成。",
       parameters: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, args: { type: "object" } }, required: ["id", "name"], additionalProperties: false },
       async execute(args, signal) {
         const node = target(args.id);

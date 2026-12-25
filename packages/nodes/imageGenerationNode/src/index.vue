@@ -122,6 +122,7 @@ import { ElButton, ElCard, ElOption, ElOptionGroup, ElLoading, ElImageViewer } f
 import { IconCheck, IconPhotoAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, missingNodeModelText, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
+import { modelQueryDescription, modelQuerySchema, queryModels, requireModel } from "@toonflow/node-shared/modelConfig";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
@@ -438,25 +439,25 @@ function getConfig() {
       other: { ...data.value.other },
     },
     ...(missingModel.value && { unavailableModel: missingModel.value }),
-    models: models.value,
+    model: selectedModel.value,
   };
 }
 
 nodeTools.register({
   name: "getConfig",
-  description: "读取此图片生成节点的当前模型、分辨率、比例、自定义配置 other 及可选图片模型能力，models 中的 rules 声明自定义字段，不含密钥；未声明分辨率或比例时分别使用 2K、16:9",
-  parameters: z.strictObject({}),
-  async execute(_args, { signal }) {
+  description: `读取此图片生成节点的当前模型、分辨率、比例、自定义配置 other 及当前模型能力，rules 声明自定义字段，不含密钥；未声明 imageSizes 或 imageRatios 时分别使用 2K、16:9。${modelQueryDescription}`,
+  parameters: modelQuerySchema,
+  async execute(args, { signal }) {
     signal?.throwIfAborted();
     await loadModels();
     signal?.throwIfAborted();
-    return getConfig();
+    return queryModels(models.value, args) ?? getConfig();
   },
 });
 
 nodeTools.register({
   name: "setConfig",
-  description: "修改此图片生成节点的模型、分辨率、比例或自定义配置 other；先用 getConfig 查询可选能力，providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；不修改提示词、不启动生成",
+  description: "修改此图片生成节点的模型、分辨率、比例或自定义配置 other；先用 getConfig 查询当前模型能力，换模型时先查该模型；providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；返回保存后的 config，切换模型时另含新模型 model 的能力和 rules，无需再次 getConfig；不修改提示词、不启动生成",
   parameters: z.strictObject({
     providerId: z.string().min(1).optional(),
     modelId: z.string().min(1).optional(),
@@ -471,18 +472,19 @@ nodeTools.register({
     signal?.throwIfAborted();
     if (generating.value || deleting.value) throw new Error("节点正在生成或删除，请稍后修改配置");
     const choice = args.modelId === undefined ? selectedModel.value
-      : findNodeModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
-    if (!choice) throw new Error("请选择 getConfig 返回的有效图片模型");
+      : requireModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
+    if (!choice) throw new Error(`${missingModel.value || "尚未选择图片模型"}；请同时传入 providerId 与 modelId，用 getConfig 的 listModels: true 查询模型`);
     const sizes = choice.imageSizes?.length ? choice.imageSizes : ["2K"];
     const ratios = choice.imageRatios?.length ? choice.imageRatios : ["16:9"];
     if (args.size !== undefined && !sizes.includes(args.size)) throw new Error(`当前模型不支持分辨率 ${args.size}，可选：${sizes.join("、")}`);
     if (args.ratio !== undefined && !ratios.includes(args.ratio)) throw new Error(`当前模型不支持比例 ${args.ratio}，可选：${ratios.join("、")}`);
     const other = getModelFormValues(choice, choice === selectedModel.value ? data.value.other : {}, args.other);
+    const modelChanged = choice !== selectedModel.value;
     data.value.model = getNodeModelKey(choice);
     if (args.size !== undefined) data.value.size = args.size;
     if (args.ratio !== undefined) data.value.ratio = args.ratio;
     data.value.other = other;
-    return getConfig();
+    return modelChanged ? getConfig() : { config: getConfig().config };
   },
 });
 
@@ -500,7 +502,7 @@ nodeTools.register({
 
 nodeTools.register({
   name: "generateImage",
-  description: "启动此节点的后台普通图片生成，使用普通生成提示词、模型、分辨率、比例和参考图片；局部重绘模式下须先退出；立即返回已开始，用 getGenerationStatus 查询完成结果，cancelGeneration 停止生成",
+  description: "启动此节点的后台普通图片生成，使用普通生成提示词、模型、分辨率、比例和参考图片；局部重绘模式下须先退出；立即返回已开始，随后用 getGenerationStatus 传 wait: true 等待结果，cancelGeneration 停止生成",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();

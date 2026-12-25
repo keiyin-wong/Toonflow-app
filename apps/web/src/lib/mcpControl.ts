@@ -2,6 +2,7 @@ import { locale } from "@toonflow/i18n/vue";
 import { onScopeDispose, shallowRef, watch, type WatchSource } from "vue";
 import { useRouter } from "vue-router";
 import type { NodeToolInfo } from "@toonflow/tools-scaffold/runtime";
+import { getNodeCallTimeout } from "@toonflow/tools-scaffold/nodeWait";
 import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
 import { saveSettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -95,7 +96,7 @@ export function useMcpControl() {
         calls.set(request.callId, controller);
         connectionCalls.set(request.callId, controller);
         // ACT: 长音频转写由 ASR 检测停滞与收尾超时，连接关闭和主动取消仍立即中止。
-        const callSignal = AbortSignal.any([signal, controller.signal, ...(request.name === "transcribeAudio" ? [] : [AbortSignal.timeout(request.name === "developPlugin" ? 360000 : ["exportVideo", "editVideo", "transcribeVideo"].includes(request.name) ? 1800000 : ["analyzeVideoAudio", "detectVideoScenes", "watchVideo"].includes(request.name) ? 600000 : 120000)])]);
+        const callSignal = AbortSignal.any([signal, controller.signal, ...(request.name === "transcribeAudio" ? [] : [AbortSignal.timeout(request.name === "developPlugin" ? 360000 : ["exportVideo", "editVideo", "transcribeVideo"].includes(request.name) ? 1800000 : ["analyzeVideoAudio", "detectVideoScenes", "watchVideo"].includes(request.name) ? 600000 : getNodeCallTimeout(request.name, request.args))])]);
         let result: unknown;
         let error: string | undefined;
         try {

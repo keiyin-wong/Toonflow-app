@@ -18,13 +18,16 @@ export function useModelForm(data: Ref<{ model: string; other: Record<string, un
 }
 
 export function getModelFormValues(model: NodeMediaModel, values: Record<string, unknown>, updates: Record<string, unknown> = {}) {
-  const fields = new Map<string, unknown>();
+  const fields = new Map<string, Rule>();
   collectFields(formCreate.copyRules(model.rules ?? []), fields);
-  for (const field of Object.keys(updates)) {
-    if (!fields.has(field)) throw new Error(`当前模型不支持自定义配置 ${field}，请查看 getConfig 返回的模型 rules`);
+  for (const [field, value] of Object.entries(updates)) {
+    const rule = fields.get(field);
+    if (!rule) throw new Error(`当前模型不支持自定义配置 ${field}，可选字段：${[...fields.keys()].join("、") || "无"}`);
+    const options = getRuleOptions(rule);
+    if (options && !options.includes(value)) throw new Error(`自定义配置 ${field} 不支持 ${JSON.stringify(value)}，可选：${options.map(item => JSON.stringify(item)).join("、")}`);
   }
   const nextValues = { ...values, ...updates };
-  return Object.fromEntries([...fields].map(([field, value]) => [field, Object.hasOwn(nextValues, field) ? nextValues[field] : value]));
+  return Object.fromEntries([...fields].map(([field, rule]) => [field, Object.hasOwn(nextValues, field) ? nextValues[field] : rule.value]));
 }
 
 export function useImageModelForm(data: Ref<{ model: string; other: Record<string, unknown>; size: string; ratio: string }>, model: Ref<NodeMediaModel | undefined>) {
@@ -42,12 +45,21 @@ export function useImageModelForm(data: Ref<{ model: string; other: Record<strin
   return { sizeOptions, ratioOptions };
 }
 
-function collectFields(rules: unknown, fields: Map<string, unknown>) {
+// 仅单选且不允许自行输入的字段有固定取值，其余由供应商校验。
+function getRuleOptions(rule: Rule): unknown[] | undefined {
+  const { type, options, props } = rule;
+  if (type !== "select" && type !== "radio" || !Array.isArray(options) || !options.length) return;
+  if (props?.multiple || props?.allowCreate || props?.["allow-create"]) return;
+  const values = options.map(item => (item as { value?: unknown }).value);
+  return values.includes(undefined) ? undefined : values;
+}
+
+function collectFields(rules: unknown, fields: Map<string, Rule>) {
   if (!Array.isArray(rules)) return;
   for (const rule of rules) {
     if (!rule || typeof rule !== "object") continue;
     const item = rule as Rule;
-    if (typeof item.field === "string") fields.set(item.field, item.value);
+    if (typeof item.field === "string") fields.set(item.field, item);
     collectFields(item.children, fields);
     if (Array.isArray(item.control)) {
       for (const control of item.control) collectFields(control?.rule, fields);

@@ -12,6 +12,7 @@
     "./referenceItem": "./src/components/referenceItem.vue",
     "./mediaHistory": "./src/components/mediaHistory.vue",
     "./mediaPrice": "./src/components/mediaPrice.vue",
+    "./modelConfig": "./src/modelConfig.ts",
     "./modelForm": "./src/components/modelForm.vue",
     "./imageGenerationSettings": "./src/components/imageGenerationSettings.vue",
     "./modelLabel": "./src/components/modelLabel.vue",

@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
-import { nodeTools, z } from "@toonflow/nodes-scaffold/nodeTools";
+import { defaultNodeWaitSeconds, getNodeWait, maxNodeWaitSeconds, nodeTools, z } from "@toonflow/nodes-scaffold/nodeTools";
 import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import type { NodeAudioRequest, NodeImageRequest, NodeMediaResult, NodeMediaTaskStatus, NodeVideoRequest, useNodeAi } from "@toonflow/nodes-scaffold/nodeAi";
 import type { NodeOutputs } from "@toonflow/nodes-scaffold/values";
@@ -46,9 +46,18 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
 
   nodeTools.register({
     name: "getGenerationStatus",
-    description: "查询节点生成或恢复状态（idle/running/succeeded/failed）、当前输出和最近一次错误。生成或恢复失败即结束任务，可直接重新生成；仅画布关闭时中断的任务会在重新打开后自动复查",
-    parameters: z.strictObject({}),
-    execute: getStatus,
+    description: "查询节点生成或恢复状态（idle/running/succeeded/failed）、当前输出和最近一次错误。启动生成后传 wait: true 调用一次，完成、失败或取消时立即返回，不要循环查询；"
+      + `默认最多等 ${defaultNodeWaitSeconds} 秒，Claude Code 传 waitSeconds: ${maxNodeWaitSeconds}，其他客户端的工具超时可能只有 60 秒，保持默认。返回 waitTimedOut: true 表示仍在生成，再次等待即可，不要重新生成。`
+      + "生成或恢复失败即结束任务，可直接重新生成；仅画布关闭时中断的任务会在重新打开后自动复查",
+    parameters: z.strictObject({
+      wait: z.boolean().optional().describe("true 时等到生成结束或到达时限才返回；省略时立即返回当前状态"),
+      waitSeconds: z.number().int().min(1).max(maxNodeWaitSeconds).optional().describe(`最长等待秒数，默认 ${defaultNodeWaitSeconds}；传入即等待`),
+    }),
+    async execute(args, { signal }) {
+      const timeout = getNodeWait("node:getGenerationStatus", args);
+      if (timeout === undefined || await waitForEnd(timeout, signal)) return getStatus();
+      return { ...getStatus(), waitTimedOut: true, message: `仍在生成，已等待 ${timeout / 1000} 秒；任务继续在后台运行，请再次传 wait: true 等待，不要重新生成` };
+    },
   });
   nodeTools.register({
     name: "cancelGeneration",
@@ -60,6 +69,26 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       return { ...getStatus(), cancellationRequested };
     },
   });
+
+  /** 生成、恢复和取消都已结束时返回 true，到达时限返回 false；节点关闭或调用取消时抛出错误。 */
+  function waitForEnd(timeout: number, signal?: AbortSignal) {
+    const ended = () => !generating.value && !cancelling.value && (status.value === "failed" || !needsRecovery());
+    return new Promise<boolean>((resolve, reject) => {
+      const stopSignal = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+      const stop = () => {
+        stopWatch();
+        clearTimeout(timer);
+        stopSignal.removeEventListener("abort", cancelWait);
+      };
+      const cancelWait = () => { stop(); reject(lifetime.signal.aborted ? new Error("节点或画布已关闭，等待已结束") : stopSignal.reason); };
+      const timer = setTimeout(() => { stop(); resolve(false); }, timeout);
+      // ACT: 等状态与错误信息都写入后再返回，因此不使用 sync。
+      const stopWatch = watch(ended, value => { if (value) { stop(); resolve(true); } }, { flush: "post" });
+      stopSignal.addEventListener("abort", cancelWait, { once: true });
+      if (stopSignal.aborted) cancelWait();
+      else if (ended()) { stop(); resolve(true); }
+    });
+  }
 
   function needsRecovery() {
     const task = savedData.value.mediaTask;

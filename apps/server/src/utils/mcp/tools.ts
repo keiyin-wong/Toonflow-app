@@ -6,6 +6,7 @@ import { realpath, stat, mkdir, readdir, readFile } from "@toonflow/file";
 import { z } from "zod";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext } from "@toonflow/tools-scaffold/runtime";
+import { getNodeWait } from "@toonflow/tools-scaffold/nodeWait";
 import type { McpTool } from "@toonflow/mcp";
 import { createAgentTools } from "@/agent/tools";
 import { run as runAgent } from "@/agent";
@@ -22,12 +23,15 @@ import { thinkingLevels } from "@/lib/modelReasoning";
 
 const targetSchema = z.strictObject({ connectionId: z.uuid().optional(), directory: z.string().min(1).max(4096).optional(), canvasId: z.string().min(1).max(256).optional() });
 const requestSchema = z.strictObject({ target: targetSchema.optional(), args: z.record(z.string(), z.unknown()) });
-const localMcpRequest = new AsyncLocalStorage<boolean>();
+const localMcpRequest = new AsyncLocalStorage<{ local: boolean; closed: AbortSignal }>();
 export function runInMcpRequest<T>(request: Request, operation: () => T): T {
   // 逐次判定实际调用来源，不能沿用初始化 MCP 会话时的本机权限。
   const local = isLocalHostRequest(request) && !getRuntimePlatform().mobile
     && !Object.keys(request.headers).some(key => key === "forwarded" || key === "x-real-ip" || key.startsWith("x-forwarded-"));
-  return localMcpRequest.run(local, () => runWithLocale(resolveRequestLocale(request.get("accept-language")), operation));
+  // 客户端直接断开时不会发送取消通知；只有等待生成的调用据此结束，其他操作继续执行完。
+  const closed = new AbortController();
+  request.res?.once("close", () => closed.abort());
+  return localMcpRequest.run({ local, closed: closed.signal }, () => runWithLocale(resolveRequestLocale(request.get("accept-language")), operation));
 }
 
 let authorizationController = new AbortController();
@@ -183,17 +187,19 @@ export async function getMcpTools(): Promise<McpTool[]> {
     if (definition.name === "searchPluginMarket" || definition.name === "installMarketPlugin") continue;
     if (tools.some(tool => tool.name === definition.name)) throw new Error(t`MCP 工具名称重复：${definition.name}`);
     tools.push(wrapTool(definition.name, [definition.description, ...(definition.promptGuidelines ?? [])].join("\n"), definition.parameters, async (args, target, signal) => {
-      if (definition.name === "developPlugin" && localMcpRequest.getStore() && !target.connectionId && !target.canvasId
+      if (definition.name === "developPlugin" && localMcpRequest.getStore()?.local && !target.connectionId && !target.canvasId
         && (args.action === "guide" || (args.action === "build" && target.directory))) {
         const directory = target.directory ? await resolveDirectory(target.directory) : "";
         const details = await runPluginDevelopment(directory, args, signal);
         return { content: [{ type: "text", text: JSON.stringify(details ?? null) }], details };
       }
+      const closed = localMcpRequest.getStore()?.closed;
       const { connection, directory } = await resolveTarget(target);
       if (["write", "edit"].includes(definition.name) && typeof args.path === "string") await assertFileNotOpen(directory!, args.path);
       const canvas: CanvasContext | undefined = connection ? {
         id: connection.state.canvasId ?? "mcp", tools: connection.state.tools,
-        call: (request, callSignal) => callControl(connection.id, request.name, request.args, callSignal ?? signal, directory),
+        call: (request, callSignal = signal) => callControl(connection.id, request.name, request.args,
+          closed && getNodeWait(request.name, request.args) !== undefined ? AbortSignal.any([callSignal, closed]) : callSignal, directory),
       } : undefined;
       const current = (await createAgentTools(directory!, canvas, undefined, false)).find(tool => tool.name === definition.name);
       if (!current) throw new Error("工具已禁用，或所需 Toonflow 页面未连接，请重新读取工具列表");

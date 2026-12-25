@@ -2,8 +2,10 @@ import { getCurrentScope, onScopeDispose } from "vue";
 import { z } from "zod";
 import { useNodeId, useVueFlow } from "@vue-flow/core";
 import type { NodeToolInfo, NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
+import { getNodeCallTimeout } from "@toonflow/tools-scaffold/nodeWait";
 
 export { z };
+export { defaultNodeWaitSeconds, getNodeWait, maxNodeWaitSeconds } from "@toonflow/tools-scaffold/nodeWait";
 export type { NodeToolCall, NodeToolInfo, NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
 
 export interface NodeToolDefinition<Schema extends z.ZodType = z.ZodType> {
@@ -130,7 +132,7 @@ export function useNodeToolsContext(flow = useVueFlow()) {
     get version() { return index.version; },
     list,
     async call({ nodeId, name, args }, signal) {
-      const timeout = AbortSignal.timeout(120000);
+      const timeout = AbortSignal.timeout(getNodeCallTimeout(name, args));
       const callSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       callSignal.throwIfAborted();
       const key = `${nodeId}:${name}`;

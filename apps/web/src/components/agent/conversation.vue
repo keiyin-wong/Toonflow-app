@@ -84,6 +84,7 @@ import type { AgentEvent, AgentQueue, AgentQueuedMessage } from "@toonflow/serve
 import { createConversationStream, createReplyStream, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
 import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
+import { getNodeWait } from "@toonflow/tools-scaffold/nodeWait";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 
@@ -582,10 +583,10 @@ async function sendMessage(source?: AgentMessage) {
   const notifiedQuestions = new Set<string>();
   // ACT: 保留到本流结束，停止后才读到的缓冲调用也不能再执行。
   const stoppedRunIds = new Set<string>();
-  let canvasCall: { controller: AbortController; runIds: string[] } | undefined;
+  const canvasCalls = new Set<{ controller: AbortController; runIds: string[] }>();
   const unlistenStop = onAgentStopped(runIds => {
     for (const id of runIds) stoppedRunIds.add(id);
-    if (canvasCall?.runIds.some(id => stoppedRunIds.has(id))) canvasCall.controller.abort();
+    for (const call of canvasCalls) if (call.runIds.some(id => stoppedRunIds.has(id))) call.controller.abort();
   });
   const finishStats = anonymousData.startAgent();
   try {
@@ -651,11 +652,14 @@ async function sendMessage(source?: AgentMessage) {
       if (toolEvent.type === "canvasCall") {
         if (handledCanvasCalls.has(toolEvent.callId)) throw new Error("收到重复的画布调用");
         handledCanvasCalls.add(toolEvent.callId);
-        canvasCall = { controller: new AbortController(), runIds: canvasRunIds };
+        const canvasCall = { controller: new AbortController(), runIds: canvasRunIds };
+        canvasCalls.add(canvasCall);
         if (canvasRunIds.some(id => stoppedRunIds.has(id))) canvasCall.controller.abort();
-        try {
-          await sendCanvasResult(toolEvent, canvasContext, AbortSignal.any([requestController.signal, canvasCall.controller.signal]));
-        } finally { canvasCall = undefined; }
+        const sending = sendCanvasResult(toolEvent, canvasContext, AbortSignal.any([requestController.signal, canvasCall.controller.signal]))
+          .finally(() => canvasCalls.delete(canvasCall));
+        // 等待生成期间继续接收事件和执行其他画布操作；回传失败时由服务端超时结束。
+        if (getNodeWait(toolEvent.name, toolEvent.args) === undefined) await sending;
+        else void sending.catch(error => console.warn("画布操作结果回传失败", error));
         continue;
       }
       switch (event.type) {
@@ -745,6 +749,7 @@ async function sendMessage(source?: AgentMessage) {
     else stream.receive({ type: "error", message });
   } finally {
     unlistenStop();
+    for (const call of canvasCalls) call.controller.abort();
     // ACT: Bun 的流断开事件可能不触发；主动结束仍在等待的提问，不依赖断开通知。
     for (const callId of pendingQuestions.values()) {
       void fetch("/api/agent/answer", {

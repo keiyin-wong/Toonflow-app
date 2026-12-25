@@ -111,6 +111,7 @@ import { ElButton, ElCard, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDro
 import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, missingNodeModelText, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
+import { modelQueryDescription, modelQuerySchema, queryModels, requireModel } from "@toonflow/node-shared/modelConfig";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
@@ -443,7 +444,7 @@ function getConfig() {
       other: data.value.other,
     },
     ...(missingModel.value && { unavailableModel: missingModel.value }),
-    models: models.value,
+    model: selectedModel.value,
     ratios: ratioOptions,
     matchingModes: matchingModes.value,
   };
@@ -451,19 +452,19 @@ function getConfig() {
 
 nodeTools.register({
   name: "getConfig",
-  description: "读取此视频生成节点的当前配置、自定义配置 other、可选视频模型能力、通用比例及适合当前引用的模式，models 中的 rules 声明自定义字段，不含密钥；时长与分辨率须符合 durationResolutionMap",
-  parameters: z.strictObject({}),
-  async execute(_args, { signal }) {
+  description: `读取此视频生成节点的当前配置、自定义配置 other、当前模型能力、通用比例及适合当前引用的模式 matchingModes，rules 声明自定义字段，不含密钥；时长与分辨率须符合 durationResolutionMap。${modelQueryDescription}`,
+  parameters: modelQuerySchema,
+  async execute(args, { signal }) {
     signal?.throwIfAborted();
     await loadModels();
     signal?.throwIfAborted();
-    return getConfig();
+    return queryModels(models.value, args) ?? getConfig();
   },
 });
 
 nodeTools.register({
   name: "setConfig",
-  description: "修改此视频生成节点的模型、时长、分辨率、比例、模式、声音或自定义配置 other；先用 getConfig 查询能力，providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；mode 使用返回的原始字符串或数组，须匹配当前引用；不修改提示词、不启动生成",
+  description: "修改此视频生成节点的模型、时长、分辨率、比例、模式、声音或自定义配置 other；先用 getConfig 查询当前模型能力，换模型时先查该模型；providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；返回保存后的 config，切换模型时另含新模型 model 的能力和 rules，无需再次 getConfig；mode 使用返回的原始字符串或数组，须匹配当前引用；不修改提示词、不启动生成",
   parameters: z.strictObject({
     providerId: z.string().min(1).optional(),
     modelId: z.string().min(1).optional(),
@@ -481,17 +482,19 @@ nodeTools.register({
     signal?.throwIfAborted();
     if (generating.value || deleting.value) throw new Error("节点正在生成或删除，请稍后修改配置");
     const choice = args.modelId === undefined ? selectedModel.value
-      : findNodeModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
-    if (!choice) throw new Error("请选择 getConfig 返回的有效视频模型");
+      : requireModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
+    if (!choice) throw new Error(`${missingModel.value || "尚未选择视频模型"}；请同时传入 providerId 与 modelId，用 getConfig 的 listModels: true 查询模型`);
     const durations = getDurations(choice);
-    if (args.duration !== undefined && !durations.includes(args.duration)) throw new Error(`当前模型不支持时长 ${args.duration}，可选：${durations.join("、")}`);
+    if (args.duration !== undefined && !durations.includes(args.duration)) throw new Error(durations.length ? `当前模型不支持时长 ${args.duration}，可选：${durations.join("、")}` : "当前模型的时长跟随输入，不能设置 duration");
     const duration = args.duration ?? (durations.includes(data.value.duration!) ? data.value.duration : durations[0]);
     const resolutions = getResolutions(choice, duration);
     if (args.resolution !== undefined && !resolutions.includes(args.resolution)) throw new Error(`当前时长不支持分辨率 ${args.resolution}，可选：${resolutions.join("、")}`);
     const resolution = args.resolution ?? (resolutions.includes(data.value.resolution) ? data.value.resolution : resolutions[0] ?? "");
-    if (args.mode !== undefined && !getMatchingModes(choice).some((item) => JSON.stringify(item) === JSON.stringify(args.mode))) throw new Error("所选模式不受当前模型支持或不适用于当前引用，请根据模型能力及已连接素材选择");
-    if (args.generateAudio !== undefined && choice.audio !== "optional" && args.generateAudio !== (choice.audio === true)) throw new Error("当前模型不支持切换声音，请查看 getConfig 返回的 audio 能力");
+    const modes = getMatchingModes(choice).map((item) => JSON.stringify(item));
+    if (args.mode !== undefined && !modes.includes(JSON.stringify(args.mode))) throw new Error(`所选模式不受当前模型支持或不适用于当前引用，可选：${modes.join("、") || `无；模型支持 ${JSON.stringify(choice.mode ?? [])}，请调整已连接素材`}`);
+    if (args.generateAudio !== undefined && choice.audio !== "optional" && args.generateAudio !== (choice.audio === true)) throw new Error(`当前模型不支持切换声音，generateAudio 只能为 ${choice.audio === true}`);
     const other = getModelFormValues(choice, choice === selectedModel.value ? data.value.other : {}, args.other);
+    const modelChanged = choice !== selectedModel.value;
     data.value.model = getNodeModelKey(choice);
     data.value.duration = duration;
     data.value.resolution = resolution;
@@ -499,7 +502,7 @@ nodeTools.register({
     if (args.mode !== undefined) data.value.mode = JSON.stringify(args.mode);
     if (args.generateAudio !== undefined) data.value.generateAudio = args.generateAudio;
     data.value.other = other;
-    return getConfig();
+    return modelChanged ? getConfig() : { config: getConfig().config };
   },
 });
 
@@ -517,7 +520,7 @@ nodeTools.register({
 
 nodeTools.register({
   name: "generateVideo",
-  description: "启动此节点的后台视频生成，使用当前提示词、模型、模式、时长、分辨率、比例和参考素材；立即返回已开始，用 getGenerationStatus 查询完成结果，cancelGeneration 停止生成",
+  description: "启动此节点的后台视频生成，使用当前提示词、模型、模式、时长、分辨率、比例和参考素材；立即返回已开始，随后用 getGenerationStatus 传 wait: true 等待结果，cancelGeneration 停止生成",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();

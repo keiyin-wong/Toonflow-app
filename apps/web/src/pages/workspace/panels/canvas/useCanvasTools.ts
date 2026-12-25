@@ -3,6 +3,7 @@ import { useVueFlow, type XYPosition } from "@vue-flow/core";
 import { useNodeEvent, useNodeToolsContext, validateConnection } from "@toonflow/nodes-scaffold/runtime";
 import { canvasSchemas, isNodeToolAllowed, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
+import { getNodeCallTimeout, getNodeWait } from "@toonflow/tools-scaffold/nodeWait";
 import { pluginDevelopmentSchema, type PluginInstallPreview, type PluginUploadDraft } from "@toonflow/server/pluginDevelopment";
 import { isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@toonflow/asr";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -93,7 +94,7 @@ export function useCanvasTools(options: {
         if (redirected) return redirected.call(request, signal);
         const changesCanvas = request.name === "addCanvas" || request.name === "switchCanvas" || request.name === "renameCanvas";
         // ACT: 转写按音频时长运行，复用 ASR 的停滞与收尾超时，不套用画布操作的总时限。
-        const callSignal = AbortSignal.any([workspaceSignal, ...(changesCanvas ? [] : [canvasSignal]), ...(request.name === "transcribeAudio" ? [] : [AbortSignal.timeout(request.name === "developPlugin" ? 360000 : 120000)]), ...(signal ? [signal] : [])]);
+        const callSignal = AbortSignal.any([workspaceSignal, ...(changesCanvas ? [] : [canvasSignal]), ...(request.name === "transcribeAudio" ? [] : [AbortSignal.timeout(request.name === "developPlugin" ? 360000 : getNodeCallTimeout(request.name, request.args))]), ...(signal ? [signal] : [])]);
         let cancel = () => {};
         try {
           canvasSignal.throwIfAborted();
@@ -325,6 +326,8 @@ export function useCanvasTools(options: {
         const args = canvasSchemas.nodeTools.parse(request.args);
         if (!isNodeToolAllowed(args.name, agentNodeToolPermissions.value)) throw new Error(`Agent 已禁止调用节点函数 ${args.name}，请在顶部节点工具控制中调整权限`);
         assertNodeFree(args.nodeId);
+        // 等待生成只读取状态，不显示正在修改，也不阻止别人操作。
+        if (getNodeWait(args.name, args.args) !== undefined) return getNodeTools().call(args, signal);
         // 调用期间别人那边显示「X 的 Agent 正在修改」，不能同时改这个节点。
         const release = claimNode(args.nodeId, { label: "Agent", kind: "agent", idle: false });
         try { return await getNodeTools().call(args, signal); } finally { release(); }

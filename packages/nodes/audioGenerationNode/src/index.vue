@@ -72,6 +72,7 @@ import { ElButton, ElCard, ElLoading, ElOption, ElOptionGroup } from "element-pl
 import { IconArrowUp, IconGauge, IconMusicBolt, IconPlayerStop, IconScissors, IconTransfer, IconTextRecognition } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, missingNodeModelText, getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
+import { modelQueryDescription, modelQuerySchema, queryModels, requireModel } from "@toonflow/node-shared/modelConfig";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
@@ -292,7 +293,7 @@ function getConfig() {
   return {
     config: { providerId: selectedModel.value?.providerId ?? "", modelId: selectedModel.value?.modelId ?? "", language: data.value.language, sampleRate: data.value.sampleRate, format: data.value.format, other: { ...data.value.other } },
     ...(missingModel.value && { unavailableModel: missingModel.value }),
-    models: models.value,
+    model: selectedModel.value,
     languages: languageOptions,
     sampleRates: sampleRateOptions,
     formats: formatOptions,
@@ -302,18 +303,18 @@ function getConfig() {
 
 nodeTools.register({
   name: "getConfig",
-  description: "读取此音频生成节点的配置、自定义配置 other、可选音频模型、语种、采样率、输出格式与输入数量限制，models 中的 rules 声明自定义字段，不含密钥；文本不限，图片与音频互斥且合计最多一个，具体模型能力由供应商校验",
-  parameters: z.strictObject({}),
-  async execute(_args, { signal }) {
+  description: `读取此音频生成节点的配置、自定义配置 other、当前模型、语种、采样率、输出格式与输入数量限制，rules 声明自定义字段，不含密钥；文本不限，图片与音频互斥且合计最多一个，具体模型能力由供应商校验。${modelQueryDescription}`,
+  parameters: modelQuerySchema,
+  async execute(args, { signal }) {
     signal?.throwIfAborted();
     await loadModels();
     signal?.throwIfAborted();
-    return getConfig();
+    return queryModels(models.value, args) ?? getConfig();
   },
 });
 nodeTools.register({
   name: "setConfig",
-  description: "修改音频生成模型、语种、采样率、格式或自定义配置 other；先用 getConfig 查询选项，providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；不修改提示词、不启动生成",
+  description: "修改音频生成模型、语种、采样率、格式或自定义配置 other；先用 getConfig 查询选项，换模型时先查该模型；providerId 与 modelId 必须同时提供；other 按目标模型 rules 的 field 和值要求填写，仅更新传入字段，其余保留，切换模型时使用新模型默认值；返回保存后的 config，切换模型时另含新模型 model 的能力和 rules，无需再次 getConfig；不修改提示词、不启动生成",
   parameters: z.strictObject({
     providerId: z.string().min(1).optional(),
     modelId: z.string().min(1).optional(),
@@ -328,18 +329,19 @@ nodeTools.register({
     await loadModels();
     signal?.throwIfAborted();
     if (busy.value || disposed) throw new Error("音频正在处理或节点已关闭，请稍后修改配置");
-    const choice = args.modelId === undefined ? selectedModel.value : findNodeModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
-    if (!choice) throw new Error("请选择 getConfig 返回的有效音频模型");
-    if (args.language !== undefined && !languageOptions.some(item => item.value === args.language)) throw new Error("请选择 getConfig 返回的有效语种");
-    if (args.sampleRate !== undefined && !sampleRateOptions.includes(args.sampleRate)) throw new Error("请选择 getConfig 返回的有效采样率");
-    if (args.format !== undefined && !formatOptions.includes(args.format)) throw new Error("请选择 getConfig 返回的有效输出格式");
+    const choice = args.modelId === undefined ? selectedModel.value : requireModel(models.value, { providerId: args.providerId ?? "", modelId: args.modelId });
+    if (!choice) throw new Error(`${missingModel.value || "尚未选择音频模型"}；请同时传入 providerId 与 modelId，用 getConfig 的 listModels: true 查询模型`);
+    if (args.language !== undefined && !languageOptions.some(item => item.value === args.language)) throw new Error(`不支持语种 ${args.language}，可选：${languageOptions.map(item => item.value).join("、")}`);
+    if (args.sampleRate !== undefined && !sampleRateOptions.includes(args.sampleRate)) throw new Error(`不支持采样率 ${args.sampleRate}，可选：${sampleRateOptions.join("、")}`);
+    if (args.format !== undefined && !formatOptions.includes(args.format)) throw new Error(`不支持输出格式 ${args.format}，可选：${formatOptions.join("、")}`);
     const other = getModelFormValues(choice, choice === selectedModel.value ? data.value.other : {}, args.other);
+    const modelChanged = choice !== selectedModel.value;
     data.value.model = getNodeModelKey(choice);
     if (args.language !== undefined) data.value.language = args.language;
     if (args.sampleRate !== undefined) data.value.sampleRate = args.sampleRate;
     if (args.format !== undefined) data.value.format = args.format;
     data.value.other = other;
-    return getConfig();
+    return modelChanged ? getConfig() : { config: getConfig().config };
   },
 });
 nodeTools.register({
@@ -355,7 +357,7 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "generateAudio",
-  description: "使用当前提示词、模型、语种、采样率、格式和可选参考图片或音频启动后台生成；图片与音频互斥且合计最多一个，文本不限；立即返回已开始，用 getGenerationStatus 查询结果、cancelGeneration 停止",
+  description: "使用当前提示词、模型、语种、采样率、格式和可选参考图片或音频启动后台生成；图片与音频互斥且合计最多一个，文本不限；立即返回已开始，随后用 getGenerationStatus 传 wait: true 等待结果、cancelGeneration 停止",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();

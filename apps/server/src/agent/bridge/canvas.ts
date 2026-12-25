@@ -2,6 +2,7 @@ import { canvasOperations } from "@toonflow/tool-canvas/runtime";
 import { pluginDevelopmentSchema } from "@/lib/pluginDevelopment";
 import type { CanvasInfo, CanvasContext } from "@toonflow/tools-scaffold/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
+import { getNodeCallTimeout, getNodeWait } from "@toonflow/tools-scaffold/nodeWait";
 import type { AgentEvent } from "@/agent/runtime/types";
 import { isVideoOperation, videoSchemas } from "@/agent/tools/videoEditor";
 
@@ -44,7 +45,7 @@ export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (even
           };
           const abort = () => finish({ error: signal?.reason instanceof Error ? signal.reason.message : "画布调用已取消" });
           // ACT: 音频按实际时长播放，转写由浏览器检测停滞与收尾超时，仍接受本轮取消。
-          const timer = request.name === "transcribeAudio" ? undefined : setTimeout(() => finish({ error: "画布调用超时，请确认画布仍然打开", unavailable: true }), request.name === "developPlugin" ? 360000 : ["exportVideo", "editVideo", "transcribeVideo", "findVideoHighlights"].includes(request.name) ? 1800000 : ["analyzeVideoAudio", "detectVideoScenes", "viewVideoFrames", "watchVideo", "inspectVideoColor", "probeVideoMedia"].includes(request.name) ? 600000 : 120000);
+          const timer = request.name === "transcribeAudio" ? undefined : setTimeout(() => finish({ error: "画布调用超时，请确认画布仍然打开", unavailable: true }), request.name === "developPlugin" ? 360000 : ["exportVideo", "editVideo", "transcribeVideo", "findVideoHighlights"].includes(request.name) ? 1800000 : ["analyzeVideoAudio", "detectVideoScenes", "viewVideoFrames", "watchVideo", "inspectVideoColor", "probeVideoMedia"].includes(request.name) ? 600000 : getNodeCallTimeout(request.name, request.args));
           pendingCalls.set(callId, { cwd, finish });
           activeCalls.add(callId);
           signal?.addEventListener("abort", abort, { once: true });
@@ -52,7 +53,8 @@ export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (even
           catch (error) { finish({ error: (error instanceof Error ? error.message : "") || "发送画布调用失败", unavailable: true }); }
         });
       });
-      queue = pending.then(() => {}, () => {});
+      // 等待生成结束只读取状态，不阻塞后面的画布操作。
+      if (getNodeWait(request.name, request.args) === undefined) queue = pending.then(() => {}, () => {});
       return pending;
     },
   };
