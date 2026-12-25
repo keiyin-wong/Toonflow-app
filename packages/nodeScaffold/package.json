@@ -21,7 +21,8 @@
     "./serverClient": "./src/serverClient.ts",
     "./workspaceFiles": "./src/workspaceFiles.ts",
     "./nodeTools": "./src/nodeTools.ts",
-    "./nodeEditLock": "./src/nodeEditLock.ts"
+    "./nodeEditLock": "./src/nodeEditLock.ts",
+    "./nodeShortcuts": "./src/nodeShortcuts.ts"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit"

@@ -64,7 +64,7 @@
             :icon="IconMaximize"
             :disabled="!downloadUrl"
             text
-            title="全屏"
+            :title="`全屏${previewHint}`"
             aria-label="全屏"
             @click.stop="emit('fullscreen')" />
         </el-card>
@@ -181,7 +181,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, watchEffect, type Component, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, useSlots, watch, watchEffect, type Component, type ShallowRef } from "vue";
 import { Handle, Position, getTransformForBounds, pointToRendererPoint, useNode, useVueFlow, wheelDelta } from "@vue-flow/core";
 import {
   IconRefresh,
@@ -203,6 +203,7 @@ import { useNodeEvent } from "./nodeEvent";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
 import type { NodeOutput } from "./values";
 import type { NodeDocumentContext } from "./nodeDocument";
+import { useNodeShortcut } from "./nodeShortcuts";
 import { nodeEditMessage, useNodeEditLock, type NodeEditHolder } from "./nodeEditLock";
 
 defineOptions({ inheritAttrs: false });
@@ -223,6 +224,8 @@ const props = withDefaults(
       downloadUrl?: string;
       downloadName?: string;
       fullscreenVisible?: boolean;
+      /** 全屏预览已打开；再按预览快捷键时仍触发 fullscreen，由节点关闭。 */
+      fullscreenOpened?: boolean;
     }
   >(),
   {
@@ -519,6 +522,21 @@ onNodeDragStart(({ nodes }) => {
 });
 onNodeClick(({ node: clickedNode }) => {
   if (clickedNode.id === nodeId) slotsHiddenByInteraction.value = false;
+});
+const slots = useSlots();
+const { hint: previewHint } = useNodeShortcut("preview", {
+  available: () => !props.readOnly && !props.loading && props.fullscreenVisible && !slots.top && !!props.downloadUrl,
+  opened: () => props.fullscreenOpened,
+  toggle: () => emit("fullscreen"),
+});
+// 拖动或框选后浮层收起，提示词框随之卸载：先展开浮层再打开编辑器，节点没有大编辑器时恢复收起。
+const { run: editPrompt } = useNodeShortcut("editPrompt", {
+  available: () => !props.readOnly && !props.loading && slotsHiddenByInteraction.value && bottomVisible.value && !!slots.bottom && !documentTarget.value,
+  toggle: async () => {
+    slotsHiddenByInteraction.value = false;
+    await nextTick();
+    if (!editPrompt()) slotsHiddenByInteraction.value = true;
+  },
 });
 const editingLabel = ref(false);
 const labelDraft = ref("");

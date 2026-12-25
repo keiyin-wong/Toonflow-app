@@ -179,6 +179,7 @@ import { getAssetOutputs, validateConnection, type NodeConnectionFeedback, type 
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 import type { NodeDocumentContext, NodeDocumentState } from "@toonflow/nodes-scaffold/nodeDocument";
+import { createNodeShortcuts, hasOpenOverlay, isTyping } from "./nodeShortcuts";
 import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { currentUser } from "@/stores/multiTenant";
@@ -246,6 +247,9 @@ const canvasSaveError = ref("");
 const documentObservers = new Set<() => void>();
 onScopeDispose(() => { for (const release of documentObservers) release(); });
 provide("nodeDocument", nodeDocument);
+const nodeShortcutFields = { preview: "previewNode", editPrompt: "editPrompt" } as const;
+const nodeShortcuts = createNodeShortcuts(action => shortcutLabel(generalSettings.value.canvasShortcuts[nodeShortcutFields[action]]));
+provide("nodeShortcuts", nodeShortcuts.context);
 onScopeDispose(anonymousData.observeCanvas(() => props.active && canvasId.value
   ? { nodes: flow.nodes.value, edgeCount: flow.edges.value.length }
   : undefined));
@@ -1299,6 +1303,7 @@ function updateCanvasKeys(event: KeyboardEvent) {
   panKeyPressed.value = !!inCanvas && !editing && !event.isComposing
     && shortcutPressed(event, getShortcutBindings(shortcuts.pan).filter(binding => binding !== "None").join(" / "), pressedCodes);
   updateCanvasSelection(event);
+  if (runNodeShortcut(event, !!inCanvas)) return;
   if (event.type === "keyup" || event.defaultPrevented || event.isComposing || !inCanvas || editing) return;
   const action = ([
     "group", "mergeGroup", "ungroup", "addNode", "moveTool", "handTool", "arrange", "search",
@@ -1339,6 +1344,24 @@ function updateCanvasKeys(event: KeyboardEvent) {
   else if (action === "arrange") void canvasControlsRef.value?.arrangeNodes();
   else if (action === "search") nodeSearchRef.value?.open();
   else void flow[action]();
+}
+
+function runNodeShortcut(event: KeyboardEvent, inCanvas: boolean) {
+  if (event.type !== "keydown" || event.defaultPrevented || isTyping(event) || !canvasId.value) return false;
+  const shortcuts = generalSettings.value.canvasShortcuts;
+  const action = (["preview", "editPrompt"] as const).find(action => shortcutMatches(event, shortcuts[nodeShortcutFields[action]]));
+  const [node, ...others] = flow.getSelectedNodes.value;
+  if (!action || !node || others.length) return false;
+  // 视频预览使用浏览器全屏，由宿主统一退出；其他预览由节点自己关闭。
+  const fullscreenNode = document.fullscreenElement?.closest<HTMLElement>(".vue-flow__node");
+  const fullscreen = action === "preview" && fullscreenNode?.dataset.id === node.id && !!canvasElement.value?.contains(fullscreenNode);
+  const opened = fullscreen || nodeShortcuts.isOpened(node.id, action);
+  if (hasOpenOverlay(opened) || !opened && !inCanvas) return false;
+  event.preventDefault();
+  if (event.repeat) return true;
+  if (fullscreen) void document.exitFullscreen();
+  else nodeShortcuts.context.run(node.id, action);
+  return true;
 }
 
 function resetCanvasKeys() {

@@ -9,7 +9,7 @@
     <template #top>
       <el-card class="mediaToolbar" shadow="never" :bodyStyle="{ padding: '6px', display: 'flex', alignItems: 'center' }">
         <el-button :icon="IconTransfer" text :disabled="busy || connected" @click="fileInput?.click()">替换视频</el-button>
-        <el-button :icon="IconMaximize" text :disabled="!player?.ready" @click="player?.enterFullscreen()">全屏</el-button>
+        <el-button :icon="IconMaximize" text :disabled="!player?.ready" :title="`全屏${previewHint}`" @click="player?.enterFullscreen()">全屏</el-button>
         <el-button :icon="IconFileText" text :disabled="!lastResultMatches" @click="openReport">查看结果</el-button>
       </el-card>
     </template>
@@ -96,6 +96,7 @@ import { ElMessage, ElSelect, ElOption, ElOptionGroup, ElButton, ElCard, ElCheck
 import {
   findNodeModel, getNodeModelKey, getTargetValues, isNodeOutput, nodeSkeleton, useNode, useNodeInputs, useNodeModelSelection, uploadNodeFile,
   type NodeHandle, type NodeMediaValue, type WorkspaceFiles, type NodeAiModel, type BrowserFfmpegFactory,
+  useNodeShortcut,
 } from "@toonflow/nodes-scaffold/runtime";
 import { analyzeVideo, type AnalysisResult } from "./videoAnalysis";
 import { useResultNodes } from "./resultNodes";
@@ -159,6 +160,10 @@ const source = computed<NodeMediaValue | undefined>(() => {
   return value?.dataType === "VIDEO" && value.value && typeof value.value === "object" && "url" in value.value ? value.value as NodeMediaValue : undefined;
 });
 const player = ref<InstanceType<typeof videoPlayer>>();
+const { hint: previewHint } = useNodeShortcut("preview", {
+  available: () => !!player.value?.ready,
+  toggle: () => void player.value?.enterFullscreen(),
+});
 let preview: HTMLVideoElement | undefined;
 const fileInput = ref<HTMLInputElement>();
 const previewFailed = ref(false);

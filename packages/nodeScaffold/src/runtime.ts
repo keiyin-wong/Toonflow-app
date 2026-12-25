@@ -6,6 +6,7 @@ export * from "./nodeInputs";
 export * from "./nodeEvent";
 export * from "./nodeTools";
 export * from "./nodeEditLock";
+export * from "./nodeShortcuts";
 export * from "./workspaceFiles";
 
 export * from "./nodeAi";

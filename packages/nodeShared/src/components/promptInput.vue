@@ -1,11 +1,11 @@
 <template>
-  <div class="promptInputWrap nodrag nopan nowheel">
-    <el-button v-if="expandable" class="expandButton" :icon="IconMaximize" text circle title="展开编辑提示词" aria-label="展开编辑提示词" @mousedown.prevent @click.stop="expanded = true" />
+  <div ref="wrapElement" class="promptInputWrap nodrag nopan nowheel">
+    <el-button v-if="expandable" class="expandButton" :icon="IconMaximize" text circle :title="`展开编辑提示词${shortcutHint}`" aria-label="展开编辑提示词" @mousedown.prevent @click.stop="openedByShortcut = false; expanded = true" />
     <teleport :to="expandedTarget || 'body'" :disabled="!expanded || !expandedTarget">
       <div ref="senderElement" class="promptInput nodrag nopan nowheel" :class="{ expandedInput: expanded }" @keydown.capture="handleMentionKey" @click.capture="previewReference" />
     </teleport>
   </div>
-  <el-dialog v-if="expandable" v-model="expanded" class="promptEditorDialog" title="生成提示词" width="80%" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="sender?.focus('mark')">
+  <el-dialog v-if="expandable" v-model="expanded" class="promptEditorDialog" title="生成提示词" width="80%" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="restoreFocus">
     <div ref="expandedTarget" class="promptExpandedTarget nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop />
   </el-dialog>
   <el-image-viewer v-if="previewUrl" :urlList="[previewUrl]" teleported @close="previewReferenceId = undefined" />
@@ -33,6 +33,7 @@ import { ElButton, ElDialog, ElImageViewer, ElMessage, useZIndex } from "element
 import { IconMaximize } from "@tabler/icons-vue";
 import xSender, { type AnyTagProps, type MentionItem } from "x-sender";
 import "x-sender/lib/XSender.css";
+import { useNodeShortcut } from "@toonflow/nodes-scaffold/nodeShortcuts";
 import type { MaterialMention, ReferenceMention } from "../useNodeReferences";
 import { getPromptText } from "../promptText";
 import promptReferenceMenu from "./promptReferenceMenu.vue";
@@ -51,6 +52,12 @@ const text = defineModel<string>("text", { default: "" });
 const senderElement = ref<HTMLElement>();
 const expanded = ref(false);
 const expandedTarget = ref<HTMLElement>();
+const wrapElement = ref<HTMLElement>();
+const openedByShortcut = ref(false);
+const { hint: shortcutHint } = useNodeShortcut("editPrompt", {
+  available: () => !!props.expandable && !expanded.value && !!wrapElement.value?.getClientRects().length,
+  toggle: () => { openedByShortcut.value = true; expanded.value = true; },
+});
 const { nextZIndex } = useZIndex();
 const mentionMenu = ref<InstanceType<typeof promptReferenceMenu>>();
 const mentionTarget = ref<HTMLElement>();
@@ -68,6 +75,12 @@ const previewUrl = computed(() => {
 });
 let sender: xSender | undefined;
 let resetTask: Promise<void> | undefined;
+
+// 用快捷键打开时，关闭后把焦点还给画布，后续单键不会误写进提示词。
+function restoreFocus() {
+  if (openedByShortcut.value) sender?.chatElement.richText.blur();
+  else sender?.focus("mark");
+}
 
 function closeMentionMenu() {
   mentionVisible.value = false;
@@ -411,6 +424,8 @@ async function insertReference(reference: MentionItem) {
 }
 
 function handleMentionKey(event: KeyboardEvent) {
+  // 组字时的 Esc 只取消候选词，不关闭编辑器。
+  if (event.code === "Escape" && (event.isComposing || event.keyCode === 229)) return event.stopPropagation();
   if (mentionVisible.value && mentionMenu.value?.handleKeydown(event)) return;
   if (!sender || event.isComposing || !["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return;
   const dialog = sender.chatElement.dialogRoot.querySelector<HTMLElement>(".chat-mention-dialog-wrap");
