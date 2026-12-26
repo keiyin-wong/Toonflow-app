@@ -77,10 +77,11 @@ import {
   IconCopyPlus, IconBoxMultiple, IconDeselect,
   IconLayoutGrid, IconLayoutColumns, IconLayoutRows,
 } from "@tabler/icons-vue";
+import { groupColors } from "@toonflow/tool-canvas/runtime";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 import { finishGroupDrag, getSelectionRoots, getSelectionTree } from "../selectionNodes";
 import { arrangeSelection, type ArrangeSelectionMode } from "../arrangeSelection";
-import { groupSelection, ungroupSelection } from "../groupSelection";
+import { groupSelection, setGroupColor, ungroupSelection } from "../groupSelection";
 import { remapNodeReferences } from "../canvasFiles";
 
 const props = defineProps<{
@@ -92,18 +93,18 @@ const flow = useVueFlow();
 const toolbar = ref<InstanceType<typeof ElCard>>();
 const busy = ref(false);
 const colorMenuVisible = ref(false);
-const colors = [
-  { label: "灰色", value: "#808080" },
-  { label: "红色", value: "#ef4444" },
-  { label: "橙色", value: "#f98b28" },
-  { label: "黄色", value: "#f8bd3e" },
-  { label: "绿色", value: "#2acb70" },
-  { label: "青色", value: "#0db5d0" },
-  { label: "蓝色", value: "#3b82f6" },
-  { label: "紫色", value: "#8b5cf6" },
-  { label: "粉色", value: "#ec399d" },
-  { label: "棕色", value: "#b7794e" },
-  { label: "白色", value: "#e6e6e6" },
+const colors: { label: string; value: string }[] = [
+  { label: "灰色", value: groupColors.gray },
+  { label: "红色", value: groupColors.red },
+  { label: "橙色", value: groupColors.orange },
+  { label: "黄色", value: groupColors.yellow },
+  { label: "绿色", value: groupColors.green },
+  { label: "青色", value: groupColors.cyan },
+  { label: "蓝色", value: groupColors.blue },
+  { label: "紫色", value: groupColors.purple },
+  { label: "粉色", value: groupColors.pink },
+  { label: "棕色", value: groupColors.brown },
+  { label: "白色", value: groupColors.white },
 ];
 const layoutActions = [
   { mode: "horizontal", label: "水平排列", icon: IconLayoutColumns },
@@ -147,10 +148,7 @@ const toolbarStyle = computed(() => {
 function changeGroupColor(color: string | null) {
   if (busy.value || props.disabled || !color) return;
   const opacity = color.length === 9 ? Math.round(Number.parseInt(color.slice(7), 16) / 255 * 100) : 25;
-  for (const node of selectedGroups.value) {
-    const style = typeof node.style === "function" ? node.style(node) : node.style;
-    flow.updateNode(node.id, { style: { ...style, "--groupColor": color.slice(0, 7), "--groupOpacity": `${opacity}%` } });
-  }
+  for (const node of selectedGroups.value) setGroupColor(flow, node, color.slice(0, 7), opacity);
   colorMenuVisible.value = false;
 }
 

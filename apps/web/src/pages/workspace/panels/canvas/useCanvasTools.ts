@@ -15,10 +15,16 @@ import { agentNodeToolPermissions } from "@/stores/settings";
 import { claimAction, claimNode, nodeEditor } from "@/lib/share/session";
 import { arrangeCanvas } from "./arrangeCanvas";
 import { changeGroup } from "./groupSelection";
-import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
+import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead, readsLayout } from "./canvasQueries";
+import { captureCanvas, captureNodeImages } from "./canvasCapture";
+import { createLayout, overlaps, type Rect } from "./layoutCheck";
+import { settleNodePreviews } from "./previewSettle";
+import { planScreenshot, type NodeImageRequest, type ScreenshotRequest } from "./screenshotPlan";
+import { getAncestors } from "./selectionNodes";
 
 export function useCanvasTools(options: {
   availableNodes: Ref<{ type: string; label: string }[]>;
+  isNodeLoading(type: string): boolean;
   flushSave(): Promise<void>;
   batchHistory(action: () => Promise<void>): Promise<void>;
   reloadPlugin(type: "node" | "tool", name: string): Promise<void>;
@@ -38,6 +44,7 @@ export function useCanvasTools(options: {
   const getNodeTools = useNodeToolsContext();
   let nodeRevision = 0;
   let edgeRevision = 0;
+  let pendingLayoutIds = new Set<string>();
   // 只跟踪列表结构，不深读节点 data；批量更新合并到同一 tick。
   watch(flow.nodes, () => nodeRevision++, { deep: 1 });
   watch(flow.edges, () => edgeRevision++, { deep: 1 });
@@ -53,6 +60,7 @@ export function useCanvasTools(options: {
     nodeTypes: () => options.availableNodes.value,
     nodeTools: getNodeTools,
     nodeToolPermissions: () => agentNodeToolPermissions.value,
+    layout: () => readLayout(pendingLayoutIds),
   });
 
   function findNode(nodeId: string) {
@@ -76,6 +84,54 @@ export function useCanvasTools(options: {
     if (!flow.snapToGrid.value) return position;
     const [x, y] = flow.snapGrid.value;
     return { x: Math.round(position.x / x) * x, y: Math.round(position.y / y) * y };
+  }
+
+  /** pendingIds 为预览尚未载入、当前尺寸只是占位的节点。 */
+  function readLayout(pendingIds?: Set<string>) {
+    return createLayout(flow.getNodes.value, { isLoading: node => options.isNodeLoading(node.type) || !!pendingIds?.has(node.id), snap: nodePosition });
+  }
+
+  /** 按浏览器中的实际大小刷新尺寸；远离视口的节点先载入预览，后台标签页的自动测量也可能延后。 */
+  async function measureNodes(nodeIds: string[], signal: AbortSignal) {
+    await nextTick();
+    const pendingIds = await settleNodePreviews(flow.vueFlowRef.value, nodeIds.flatMap(id => flow.findNode(id) ?? []), signal);
+    flow.updateNodeInternals(nodeIds);
+    await nextTick();
+    signal.throwIfAborted();
+    return pendingIds;
+  }
+
+  /** 只载入指定范围及附近的节点，避免每次移动都载入整张画布的预览。 */
+  async function measureNear(isTarget: (id: string) => boolean, signal: AbortSignal, area?: Rect) {
+    // 先测量目标自身，再按实际大小查找附近节点；整体平移的分组连同组内节点一起处理。
+    const targets = flow.getNodes.value.filter(node => isTarget(node.id)).map(node => node.id);
+    const pendingIds = await measureNodes(targets, signal);
+    const items = readLayout().getItems();
+    const rects = area ? [area] : items.filter(item => isTarget(item.id)).map(item => item.rect);
+    const nearby = items.filter(item => !isTarget(item.id) && rects.some(rect => overlaps(item.rect, rect, 1000, 1000))).map(item => item.id);
+    for (const id of await measureNodes(nearby, signal)) pendingIds.add(id);
+    return pendingIds;
+  }
+
+  async function takeScreenshot(request: ScreenshotRequest, signal: AbortSignal) {
+    const { groupId, nodeIds, area } = request;
+    if (groupId !== undefined && findNode(groupId).type !== "canvasGroup") throw new Error(`节点不是分组：${groupId}`);
+    nodeIds?.forEach(findNode);
+    const nodes = new Map(flow.getNodes.value.map(node => [node.id, node]));
+    const targets = new Set(groupId === undefined ? nodeIds : [groupId]);
+    const isTarget = (id: string) => targets.has(id) || getAncestors(nodes.get(id)!, nodes).some(node => targets.has(node.id));
+    const unsettledIds = area || targets.size
+      ? await measureNear(isTarget, signal, area)
+      : await measureNodes([...nodes.keys()], signal);
+    const layout = readLayout();
+    return captureCanvas(flow.vueFlowRef.value, planScreenshot(layout.getItems(), request), { unsettledIds, pending: layout.getPending() }, signal);
+  }
+
+  async function readNodeImages(nodeIds: string[], request: NodeImageRequest, signal: AbortSignal) {
+    const directory = workspaceStore.project?.directory;
+    if (!directory) throw new Error("请先选择工作目录");
+    const files = useWorkspaceFiles(directory);
+    return captureNodeImages(nodeIds.map(findNode), request, (path, callSignal) => files.read(path, callSignal), signal);
   }
 
   return { createCanvasContext, getNodeRevision: () => nodeRevision };
@@ -149,6 +205,21 @@ export function useCanvasTools(options: {
     if (isCanvasRead(request.name)) {
       await nextTick();
       signal.throwIfAborted();
+      if (request.name === "getCanvas") {
+        const { canvasId: targetId, screenshot } = canvasSchemas.getCanvas.parse(request.args);
+        if (screenshot) {
+          if (targetId !== undefined && targetId !== canvasId) throw new Error("目标画布已切换，请重新查询画布");
+          return { canvasId, screenshot: await takeScreenshot(screenshot, signal) };
+        }
+      }
+      if (request.name === "getCanvasNodes") {
+        const { canvasId: targetId, nodeIds, image } = canvasSchemas.getCanvasNodes.parse(request.args);
+        if (image) {
+          if (targetId !== undefined && targetId !== canvasId) throw new Error("目标画布已切换，请重新查询画布");
+          return { canvasId, images: await readNodeImages(nodeIds, image, signal) };
+        }
+      }
+      if (readsLayout(request)) pendingLayoutIds = await measureNodes(flow.getNodes.value.map(node => node.id), signal);
       return readCanvas(request, canvasId, signal);
     }
     switch (request.name) {
@@ -216,9 +287,8 @@ export function useCanvasTools(options: {
         if (!type) throw new Error("节点类型未启用或尚未加载，请先查询 getCanvas");
         const id = crypto.randomUUID();
         flow.addNodes({ id, type: type.type, position: nodePosition(args.position), data: { label: args.label ?? type.label } });
-        await nextTick();
-        signal.throwIfAborted();
-        return nodeInfo(id);
+        const pendingIds = await measureNear(nodeId => nodeId === id, signal);
+        return { ...nodeInfo(id), ...readLayout(pendingIds).check([id]) };
       }
       case "deleteNodes": {
         const { nodeIds } = canvasSchemas.deleteNodes.parse(request.args);
@@ -246,8 +316,9 @@ export function useCanvasTools(options: {
         const { moves } = canvasSchemas.moveNodes.parse(request.args);
         moves.forEach(move => { if (findNode(move.nodeId).draggable === false) throw new Error(`节点不允许移动：${move.nodeId}`); });
         moves.forEach(move => flow.updateNode(move.nodeId, { position: nodePosition(move.position) }));
-        await nextTick();
-        return { nodes: moves.map(move => nodeInfo(move.nodeId)) };
+        const movedIds = moves.map(move => move.nodeId);
+        const pendingIds = await measureNear(id => movedIds.includes(id), signal);
+        return { nodes: movedIds.map(nodeInfo), ...readLayout(pendingIds).check(movedIds) };
       }
       case "renameNodes": {
         const { renames } = canvasSchemas.renameNodes.parse(request.args);
@@ -310,17 +381,20 @@ export function useCanvasTools(options: {
         return { selectedNodeIds: selected.slice(0, 100).map(node => node.id), selectedCount: selected.length, truncated: selected.length > 100 };
       }
       case "groupNodes": {
-        const { action, groupId, nodeIds = [], label } = canvasSchemas.groupNodes.parse(request.args);
+        const { action, groupId, nodeIds = [], label, color } = canvasSchemas.groupNodes.parse(request.args);
         nodeIds.forEach(findNode);
-        await nextTick();
-        flow.updateNodeInternals(nodeIds);
-        await nextTick();
-        signal.throwIfAborted();
+        await measureNodes(nodeIds, signal);
         let result: ReturnType<typeof changeGroup> | undefined;
         await options.batchHistory(async () => {
-          result = changeGroup(flow, action, nodeIds.map(findNode), groupId === undefined ? undefined : findNode(groupId), label);
+          result = changeGroup(flow, action, nodeIds.map(findNode), groupId === undefined ? undefined : findNode(groupId), label, color);
         });
-        return result;
+        // 只改颜色或解散分组不改变位置；其余情况连同尺寸随之变化的外层分组一起检查。
+        const group = nodeIds.length ? flow.findNode(result?.groupId) : undefined;
+        if (!group) return result;
+        const parents = getAncestors(group, new Map(flow.getNodes.value.map(node => [node.id, node])));
+        const changedIds = [...nodeIds, group.id, ...parents.map(node => node.id)];
+        const pendingIds = await measureNear(id => changedIds.includes(id), signal);
+        return { ...result, ...readLayout(pendingIds).check(changedIds) };
       }
       case "arrangeCanvas": {
         canvasSchemas.arrangeCanvas.parse(request.args);

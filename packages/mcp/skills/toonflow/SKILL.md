@@ -38,7 +38,11 @@ description: 通过 Toonflow MCP 操作工作区、实时画布、节点、文�
 - 使用 `addCanvas`、`switchCanvas`、`addNode`、`connectNodes` 等实时工具。不要直接写入带 `toonflowCanvas` 标记的 JSON；否则会绕开节点校验、历史记录、素材清理和界面状态。
 - 提示词、模型和生成参数通过 `nodeTools` 调用节点注册的函数。先发现函数名和参数，再调用；不要猜测 `node:setPrompt` 或配置结构存在于所有节点。
 - 连接前用 `getCanvasNodes` 的 `fields: ["ports"]` 确认真实的 `sourceHandle`、`targetHandle` 和兼容的数据类型。图片或视频引用由连线提供；提示词中的引用标记应与节点实际引用顺序一致，需要核对时用 `getCanvasEdges` 查询目标入边、`getCanvasNodes` 读取目标 `data.referenceOrder` 和源节点输出。
-- `groupNodes` 打组与解组：`{action:"group",nodeIds,label?}` 新建分组并返回 `groupId`，另传 `groupId` 则加入该分组；`{action:"ungroup",groupId}` 只解散分组，另传 `nodeIds` 则只移出这些节点。分组类型为 `canvasGroup`；读取结果中带 `groupId` 的节点属于该分组，其 `position` 相对分组左上角。
+- `groupNodes` 打组与解组：`{action:"group",nodeIds,label?,color?}` 新建分组并返回 `groupId`，另传 `groupId` 则加入该分组，只传 `groupId` 和 `color` 则修改颜色；`{action:"ungroup",groupId}` 只解散分组，另传 `nodeIds` 则只移出这些节点。分组类型为 `canvasGroup`；读取结果中带 `groupId` 的节点属于该分组，其 `position` 相对分组左上角。
+- 排版：参考素材在左、结果在右，行列对齐，间隔约 40（横）和 64（纵）；每个场景一个带名称和颜色的分组，分组间隔 80 以上。先用 `findCanvasNodes` 的 `layout: true`（可加 `groupId`）读取真实宽高和位置，再用一次 `moveNodes` 移动整批节点。
+- 新增、移动、打组的结果带 `layoutWarnings` 时有重叠或超出分组，按 `suggestedPosition` 移动，带 `thenGroupNodes` 时再按它调用；没有该字段即未发现问题，`layoutPending` 表示尺寸未就绪、尚未检查。
+- 布局数据没有问题后，最后用 `getCanvas` 的 `args: {"screenshot": {}}` 看一次整体观感，不要每步截图。画布较大时用 `screenshot` 的 `groupId`、`nodeIds` 或 `area`（画布坐标 `x/y/width/height`）逐块查看，全图只作概览；`readable: false` 时按 `takeInstead` 再截，`incomplete` 中的内容没有画出，不据此判断。
+- 查看节点内的资产图片（或视频静帧）使用 `getCanvasNodes` 传入 `args: {"nodeIds": [...], "image": {}}`（每次最多 4 个；默认长边 1024，需要看清细节时用 `{"size": "large"}` 长边 2048），直接返回图片内容，不保存任何文件。判断整体布局用 `getCanvas` 的 `screenshot`，查看资产内容用 `getCanvasNodes` 的 `image`；绝不把截图或查看副本保存到项目目录或导入项目。
 - 批量操作优先使用支持数组的工具。只在用户需要整理整体布局时使用 `arrangeCanvas`，局部调整使用 `moveNodes`，查看内容使用 `fitCanvas`。
 - 整理、视口适配和删除的 ID 回执最多 100 项，另提供 `arrangedCount`、`nodeCount` 或 `removedEdgeCount`；`truncated` 不代表操作只完成了部分，不为获取完整回执而重执行。`nodeTools` 返回具体业务结果，不适用五个读取工具的 64 KiB 上限。
 - 断开、切换项目、切换画布或节点卸载后，重新发现状态，更新目标 ID，不向旧目标重试修改操作。

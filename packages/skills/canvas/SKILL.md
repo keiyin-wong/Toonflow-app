@@ -33,9 +33,9 @@ metadata:
 
 | 工具 | 参数与返回 |
 | --- | --- |
-| `getCanvas` | 默认返回 `id`、节点数、连线数、选中数量和 `viewport`。`include: ["canvases"]` 查询 `{ id, name }` 画布列表，`include: ["nodeTypes"]` 查询 `availableNodeTypes` 的 `{ type, label }`；两类列表共用分页，`limit` 默认 30、最多 100。 |
-| `findCanvasNodes` | 按 `query`（ID 或完整名称）、`types`（最多 20 类）、`selectedOnly` 筛选；省略筛选时分页列举。返回 `nodes` 摘要，名称预览最多 512 字符；`limit` 默认 30、最多 100。 |
-| `getCanvasNodes` | `nodeIds` 每次 1–20 个、不允许重复；`fields` 默认 `label/type/position`，还可选 `ports/data/outputs`。`dataKeys` 限定需要的 data 自身属性，最多 20 个；返回 `nodes` 投影。 |
+| `getCanvas` | 默认返回 `id`、节点数、连线数、选中数量和 `viewport`。`include: ["canvases"]` 查询 `{ id, name }` 画布列表，`include: ["nodeTypes"]` 查询 `availableNodeTypes` 的 `{ type, label }`；两类列表共用分页，`limit` 默认 30、最多 100。`screenshot: { groupId? \| nodeIds? \| area?, size? }` 改为返回一张图片，三者省略为全图，见 [排版与检查](#排版与检查)。 |
+| `findCanvasNodes` | 按 `query`（ID 或完整名称）、`types`（最多 20 类）、`selectedOnly`、`groupId`（分组及组内全部节点）筛选；省略筛选时分页列举。返回 `nodes` 摘要，名称预览最多 512 字符；`layout: true` 改为返回 `position`、`size`、分组颜色，组内节点另带画布坐标 `canvasPosition`；`limit` 默认 30、最多 100。 |
+| `getCanvasNodes` | `nodeIds` 每次 1–20 个、不允许重复；`fields` 默认 `label/type/position`，还可选 `ports/data/outputs/layout`。`dataKeys` 限定需要的 data 自身属性，最多 20 个；返回 `nodes` 投影。传入 `image: { size?: "normal" \| "large" }` 改为直接返回最多 4 个节点的图片或视频静帧（不保存文件），`size` 默认长边 1024，`large` 为 2048。 |
 | `getCanvasEdges` | `nodeIds` 可选、最多 20 个；`direction` 取 `incoming/outgoing/both`，默认 `both`，省略 ID 才分页遍历全部边。返回 `edges`；`limit` 默认 100、最多 200。 |
 | `getNodeTools` | `nodeIds` 每次 1–20 个、不允许重复，`names` 可筛选最多 20 个完整函数名。返回 `nodeTools`（含 `nodeId/name/description/parameters`）；`limit` 默认 20、最多 50。schema 不截断，单项过大则明确报错。 |
 
@@ -72,21 +72,30 @@ metadata:
 | 工具 | 参数 | 行为与返回 |
 | --- | --- | --- |
 | `addNode` | `{ type, position: { x, y }, label? }` | 新增节点，返回节点信息；函数用 `getNodeTools` 查询。未指定名称时使用类型的 `label`。 |
-| `moveNodes` | `{ moves: [{ nodeId, position: { x, y } }] }` | 批量移动，返回 `nodes` 节点信息。不可拖动的节点会拒绝操作。 |
+| `moveNodes` | `{ moves: [{ nodeId, position: { x, y } }] }` | 批量移动，返回 `nodes` 节点信息。分组内节点的 `position` 相对分组左上角。不可拖动的节点会拒绝操作。 |
 | `renameNodes` | `{ renames: [{ nodeId, label }] }` | 批量更新显示名称，返回 `nodes` 节点信息。不改变节点 ID。 |
 | `deleteNodes` | `{ nodeIds: [...] }` | 删除节点及其连接边，返回 `nodeIds`、`removedEdgeCount`、最多 100 项 `removedEdgeIds` 和 `truncated`；截断仅影响回执。 |
 | `connectNodes` | `{ connections: [{ source, sourceHandle, target, targetHandle }] }` | 批量连接输出与输入端口，返回 `{ edges }`。完全相同的连接已存在时返回已有边。 |
 | `deleteEdges` | `{ edgeIds: [...] }` | 删除指定连线，返回 `edgeIds` 及关联节点信息 `nodes`。 |
 | `selectNodes` | `{ nodeIds: [...] }` | 替换当前选择，返回 `selectedCount`、最多 100 项 `selectedNodeIds` 和 `truncated`；空数组取消节点选择。 |
-| `groupNodes` | `{ action: "group" \| "ungroup", groupId?, nodeIds?, label? }` | `group` 将 `nodeIds` 组成新分组，传 `groupId` 则加入该分组；`ungroup` 解散 `groupId`，传 `nodeIds` 则只移出这些节点。节点位置和连线不变，返回 `groupId` 和 `nodeCount`。分组内节点的读取结果带 `groupId`，其 `position` 相对分组。 |
+| `groupNodes` | `{ action: "group" \| "ungroup", groupId?, nodeIds?, label?, color? }` | `group` 将 `nodeIds` 组成新分组，传 `groupId` 则加入该分组，只传 `groupId` 和 `color` 则修改颜色；`color` 可用 `gray/red/orange/yellow/green/cyan/blue/purple/pink/brown/white`；`ungroup` 解散 `groupId`，传 `nodeIds` 则只移出这些节点。节点位置和连线不变，返回 `groupId` 和 `nodeCount`。分组内节点的读取结果带 `groupId`，其 `position` 相对分组。 |
 | `arrangeCanvas` | `{}` | 整理整个当前画布：按真实节点尺寸与连线将顶层节点从左到右排列，子节点随父节点移动，并自动适配视口。返回 `arrangedCount`、最多 100 项 `arrangedNodeIds`、`truncated` 和 `viewport`；不改内容、连线或选择，不触发生成。 |
 | `fitCanvas` | `{ nodeIds?: [...] }` | 调整视口，返回 `fitted`、`viewport`、`nodeCount` 和 `truncated`；传入 `nodeIds` 时另返回最多 100 项 `nodeIds`，省略时展示全部节点。 |
 
 上述操作回执的 `truncated` 只表示 ID 列表缩略，不表示操作只完成了预览部分。不要为了取全回执重复执行操作；按需用读取工具核对受影响范围。
 
+### 排版与检查
+
+- 参考素材放左侧，生成结果放右侧；同类节点行、列对齐，横向间隔约 40、纵向约 64，尺寸不同时以最大的一格为准。
+- 每个场景或片段用 `groupNodes` 组成一个分组，设置 `label` 和 `color`；同一阶段用同一种颜色，分组之间留出 80 以上的间隔。
+- 摆放前用 `findCanvasNodes({ layout: true })`（可加 `groupId`）读取真实宽高和位置，一次用 `moveNodes` 移动整批节点。图片、视频载入后节点会变大，不按新建时的尺寸估算。
+- `addNode`、`moveNodes`、`groupNodes` 返回 `layoutWarnings` 时，按 `suggestedPosition` 移动；带 `thenGroupNodes` 时再按它调用一次。没有该字段即未发现重叠或超出分组；`layoutPending` 中的节点尚未检查，稍后重新读取布局。
+- 数据没有问题后，最后用 `getCanvas({ screenshot: {} })` 看一次整体观感，不要每步都截图。画布较大时逐个分组（`groupId`）或逐块（`nodeIds`、`area`）查看，全图只作概览。返回 `readable: false` 时按 `takeInstead` 分块再截；有 `incomplete` 时，其中的内容没有画出，不据此判断。
+- 查看具体资产节点里的图片（或视频静帧）时，用 `getCanvasNodes({ nodeIds: [...], image: {} })`（最多 4 个，需看清细节时用 `image: { size: "large" }`），不要为了看图去截整张画布；判断整体排版才用 `getCanvas({ screenshot })`。严禁将截图或用于查看的临时副本写入项目目录或导入项目。
+
 ### 参数约束
 
-- `position` 使用画布坐标，不是屏幕像素坐标；`x`、`y` 必须是有限数字。开启网格吸附时，新增和移动的位置会按网格取整，以返回的 `node.position` 为准。
+- `position` 使用画布坐标（分组内节点相对分组），不是屏幕像素坐标；`x`、`y` 必须是有限数字。开启网格吸附时，新增和移动的位置会按网格取整，以返回的 `node.position` 为准。
 - 节点 `label` 去除首尾空白后为 1–200 个字符。
 - `addNode` 只接受当前 `availableNodeTypes` 中的类型，不接受任意 `data` 或自定义节点 ID。需要填写内容或设置节点参数时使用已注册的节点函数。
 - 上述移动、重命名、删除、连接操作每批 1–64 项，单项也使用数组参数。任一项校验失败则整批不执行；执行期间的异常不代表已产生的副作用自动回滚，恢复前仍需回读。

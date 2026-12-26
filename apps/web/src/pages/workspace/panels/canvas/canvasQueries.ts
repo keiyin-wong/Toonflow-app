@@ -1,5 +1,6 @@
 import { canvasSchemas, isNodeToolAllowed, type CanvasToolCall, type NodeToolPermissions } from "@toonflow/tool-canvas/runtime";
 import type { NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
+import type { createLayout } from "./layoutCheck";
 
 type CanvasNode = { id: string; type?: string; parentNode?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };
 type CanvasEdge = { id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null };
@@ -10,6 +11,12 @@ const responseBytes = 64 * 1024;
 const pageBytes = 52 * 1024;
 const scanLimit = 2000;
 const readNames = new Set(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools"]);
+
+/** 读取布局前需要先刷新节点尺寸。 */
+export function readsLayout({ name, args }: CanvasToolCall) {
+  const { layout, fields } = args as { layout?: unknown; fields?: unknown };
+  return (name === "findCanvasNodes" && layout === true) || (name === "getCanvasNodes" && Array.isArray(fields) && fields.includes("layout"));
+}
 
 export function isCanvasRead(name: string) {
   return readNames.has(name);
@@ -143,6 +150,7 @@ export function createCanvasQueries(source: {
   nodeTypes(): { type: string; label: string }[];
   nodeTools(): NodeToolsContext;
   nodeToolPermissions(): NodeToolPermissions;
+  layout(): ReturnType<typeof createLayout>;
 }) {
   const sessionId = crypto.randomUUID();
   function findNode(id: string) {
@@ -225,22 +233,35 @@ export function createCanvasQueries(source: {
         const nodes = source.nodes();
         const keyword = args.query?.trim().toLocaleLowerCase();
         const types = args.types?.length ? new Set(args.types) : undefined;
+        const layout = args.layout ? source.layout() : undefined;
+        const layoutIds: string[] = [];
+        if (args.groupId !== undefined && findNode(args.groupId).type !== "canvasGroup") throw new Error(`节点不是分组：${args.groupId}`);
+        const groupMembers = args.groupId === undefined ? undefined : new Set([args.groupId]);
+        // 组内节点可能排在分组之前，逐层补齐直到没有新增。
+        for (let size = 0; groupMembers && size !== groupMembers.size;) {
+          size = groupMembers.size;
+          for (const node of nodes) if (node.parentNode && groupMembers.has(node.parentNode)) groupMembers.add(node.id);
+        }
         const start = offset;
         // ACT: ID 读取复用原生索引；关键词检索按 2000 条分段扫描，频繁全图检索时再维护名称索引。
         while (offset < nodes.length && offset - start < scanLimit && items.length < args.limit) {
           const node = nodes[offset]!;
           const summary = canvasNodeSummary(node);
           const label = typeof node.data.label === "string" ? node.data.label : typeof node.label === "string" ? node.label : node.id;
-          if ((!types || types.has(node.type ?? "")) && (!args.selectedOnly || node.selected) && (!keyword || `${node.id} ${label}`.toLocaleLowerCase().includes(keyword))) {
-            if (!append(summary)) break;
+          if ((!types || types.has(node.type ?? "")) && (!args.selectedOnly || node.selected) && (!groupMembers || groupMembers.has(node.id)) && (!keyword || `${node.id} ${label}`.toLocaleLowerCase().includes(keyword))) {
+            const { selected, ...identity } = summary;
+            if (!append(layout ? { ...identity, ...layout.describe(node.id) } : { ...identity, selected })) break;
+            layoutIds.push(node.id);
           }
           offset++;
         }
-        return finish("nodes", offset < nodes.length, { scanned: offset - start, totalNodes: nodes.length });
+        return finish("nodes", offset < nodes.length, { scanned: offset - start, totalNodes: nodes.length, ...layout?.check(layoutIds) });
       }
       case "getCanvasNodes": {
         const args = canvasSchemas.getCanvasNodes.parse(request.args);
         const ids = [...new Set(args.nodeIds)];
+        const layout = args.fields.includes("layout") ? source.layout() : undefined;
+        const layoutIds: string[] = [];
         while (offset < ids.length) {
           const node = findNode(ids[offset]!);
           const summary = canvasNodeSummary(node);
@@ -248,6 +269,7 @@ export function createCanvasQueries(source: {
             label: typeof node.data.label === "string" ? node.data.label : node.label ?? node.id,
             type: node.type, position: { x: node.position.x, y: node.position.y },
             ports: node.data.handles ?? [], outputs: node.data.outputs ?? {}, data: node.data,
+            ...(layout ? { layout: layout.describe(node.id) } : {}),
           };
           let projected: unknown;
           let path: string[] = [];
@@ -275,9 +297,10 @@ export function createCanvasQueries(source: {
           const value = args.path ? { id: node.id, path, value: preview.value, truncated: preview.truncated }
             : { id: node.id, ...(preview.value as object), selected: summary.selected, ...(summary.groupId ? { groupId: summary.groupId } : {}), truncated: preview.truncated };
           if (!append(value)) break;
+          layoutIds.push(node.id);
           offset++;
         }
-        return finish("nodes", offset < ids.length);
+        return finish("nodes", offset < ids.length, layout?.check(layoutIds));
       }
       case "getCanvasEdges": {
         const args = canvasSchemas.getCanvasEdges.parse(request.args);

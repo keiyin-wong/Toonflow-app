@@ -22,7 +22,8 @@
     "./workspaceFiles": "./src/workspaceFiles.ts",
     "./nodeTools": "./src/nodeTools.ts",
     "./nodeEditLock": "./src/nodeEditLock.ts",
-    "./nodeShortcuts": "./src/nodeShortcuts.ts"
+    "./nodeShortcuts": "./src/nodeShortcuts.ts",
+    "./useNodePreviewReady": "./src/useNodePreviewReady.ts"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit"

@@ -45,6 +45,14 @@ function toToolResult(value: unknown): CallToolResult {
   };
 }
 
+/** 校验库只说取值不在允许范围内；补上允许的值，调用方无需重新查询参数说明。 */
+function addAllowedValues(message: string, schema: unknown) {
+  return message.replace(/data((?:\/\w+)+) must be equal to one of the allowed values/g, (text, path: string) => {
+    const target = path.slice(1).split("/").reduce<any>((item, key) => /^\d+$/.test(key) ? item?.items : item?.properties?.[key], schema);
+    return Array.isArray(target?.enum) ? `${text}: ${target.enum.join(", ")}` : text;
+  });
+}
+
 export function createMcpRouter(options: McpOptions) {
   const translateMessage = options.translate ?? ((message: string | MessageDescriptor) => translate(message, undefined,
     detectLocale([Intl.DateTimeFormat().resolvedOptions().locale])));
@@ -78,7 +86,7 @@ export function createMcpRouter(options: McpOptions) {
       if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, translateMessage(msg`工具不存在或已停用：${request.params.name}`));
       try {
         const parsed = await fromJsonSchema<Record<string, unknown>>(tool.inputSchema)["~standard"].validate(request.params.arguments ?? {});
-        if (parsed.issues) throw new Error(parsed.issues.map(issue => issue.message).join("；"));
+        if (parsed.issues) throw new Error(parsed.issues.map(issue => addAllowedValues(issue.message, tool.inputSchema)).join("；"));
         return toToolResult(await tool.execute(parsed.value, context.mcpReq.signal));
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: translateError(error) }] };

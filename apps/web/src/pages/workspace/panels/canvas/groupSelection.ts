@@ -1,13 +1,24 @@
+import { groupColors, type GroupColor } from "@toonflow/tool-canvas/runtime";
 import { getRectOfNodes, type GraphNode, type Node, type useVueFlow } from "@vue-flow/core";
 import { fitGroupBounds, getAncestors, getParentFields, getSelectionRoots, getSelectionTree } from "./selectionNodes";
 
 type Flow = ReturnType<typeof useVueFlow>;
 
+/** 分组背景颜色保存在节点样式中，工具栏与画布工具写入相同的值。 */
+export function getGroupColorStyle(color: string, opacity = 25) {
+  return { "--groupColor": color, "--groupOpacity": `${opacity}%` };
+}
+
+export function setGroupColor(flow: Flow, group: GraphNode, color: string, opacity?: number) {
+  const style = typeof group.style === "function" ? group.style(group) : group.style;
+  flow.updateNode(group.id, { style: { ...style, ...getGroupColorStyle(color, opacity) } });
+}
+
 function getParentGroups(node: GraphNode, nodes: GraphNode[]) {
   return new Set(getAncestors(node, new Map(nodes.map(item => [item.id, item]))).filter(item => item.type === "canvasGroup"));
 }
 
-export function groupSelection(flow: Flow, selection: GraphNode[], label = "分组") {
+export function groupSelection(flow: Flow, selection: GraphNode[], label = "分组", color?: GroupColor) {
   const roots = getSelectionRoots(selection, flow.getNodes.value);
   if (!roots.length) return [];
   const rootIds = new Set(roots.map(node => node.id));
@@ -20,7 +31,7 @@ export function groupSelection(flow: Flow, selection: GraphNode[], label = "分�
     id,
     type: "canvasGroup",
     ...getParentFields(position, parentNode, flow.findNode(parentNode)?.computedPosition),
-    style: { width: `${dimensions.width}px`, height: `${dimensions.height}px` },
+    style: { width: `${dimensions.width}px`, height: `${dimensions.height}px`, ...(color ? getGroupColorStyle(groupColors[color]) : {}) },
     connectable: false,
     data: { label },
   };
@@ -69,7 +80,7 @@ function moveSelection(flow: Flow, roots: GraphNode[], target?: GraphNode) {
 }
 
 /** 供画布工具按 ID 打组、解组；全部校验通过后才修改画布。 */
-export function changeGroup(flow: Flow, action: "group" | "ungroup", selection: GraphNode[], group?: GraphNode, label?: string) {
+export function changeGroup(flow: Flow, action: "group" | "ungroup", selection: GraphNode[], group?: GraphNode, label?: string, color?: GroupColor) {
   if (group && group.type !== "canvasGroup") throw new Error(`节点不是分组：${group.id}`);
   if (action === "ungroup" && group && !selection.length) return { groupId: group.id, nodeCount: ungroupSelection(flow, [group]).length };
   const byId = new Map(flow.getNodes.value.map(node => [node.id, node]));
@@ -84,7 +95,8 @@ export function changeGroup(flow: Flow, action: "group" | "ungroup", selection: 
     if (!node.dimensions.width || !node.dimensions.height) throw new Error(`节点 ${node.id} 尚未完成尺寸测量，请等待节点显示后重试`);
   }
   const roots = getSelectionRoots(selection, flow.getNodes.value);
-  if (!group) return { groupId: groupSelection(flow, roots, label)[0], nodeCount: roots.length };
-  moveSelection(flow, roots, action === "group" ? group : byId.get(group.parentNode ?? ""));
+  if (!group) return { groupId: groupSelection(flow, roots, label, color)[0], nodeCount: roots.length };
+  if (color) setGroupColor(flow, group, groupColors[color]);
+  if (roots.length) moveSelection(flow, roots, action === "group" ? group : byId.get(group.parentNode ?? ""));
   return { groupId: group.id, nodeCount: roots.length };
 }

@@ -1,4 +1,12 @@
 {
+  "画布画面生成失败，请重试或改截较小的区域": "The canvas picture could not be created. Try again or capture a smaller area.",
+  "浏览器无法创建截图画布": "The browser could not create a drawing surface for the screenshot",
+  "画布当前没有显示，无法截图；请在 Toonflow 中打开这张画布后重试": "The canvas is not displayed, so no screenshot can be taken. Open this canvas in Toonflow and try again.",
+  "截图结果为空白，未返回图片；请在 Toonflow 中打开这张画布后重试，或改用 layout 数据检查": "The screenshot came out blank, so no picture was returned. Open this canvas in Toonflow and try again, or check with layout data instead.",
+  "浏览器无法导出截图": "The browser could not export the screenshot",
+  "画布上没有可截取的节点": "There are no nodes on the canvas to capture",
+  "节点尚未显示，无法截图：{0}": "The node is not displayed yet, so it cannot be captured: {0}",
+  "该区域没有节点，未截图；节点所在范围为 x {0}、y {1}、width {2}、height {3}": "There are no nodes in this area, so no screenshot was taken. The nodes lie within x {0}, y {1}, width {2}, height {3}",
   "\n…响应已截断": "\n…response truncated",
   "\n[结果过长，已截断；请读取工作区产物]": "\n[Result too long and truncated; read the output files in the workspace]",
   "\n[模型输出达到长度限制，任务可能未完成]": "\n[Model output reached the length limit; the task may be incomplete]",

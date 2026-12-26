@@ -435,6 +435,7 @@ async function selectAsset(entry: { name: string; path: string; type: string }) 
 }
 const { createCanvasContext, getNodeRevision } = useCanvasTools({
   availableNodes,
+  isNodeLoading: type => type !== "canvasGroup" && (nodeListLoading.value || nodeLoads.has(type)),
   flushSave: flushCanvasSave,
   batchHistory: canvasHistory.batch,
   async reloadPlugin(type, name) {

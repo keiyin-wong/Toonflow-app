@@ -45,3 +45,13 @@ export function useNodePreviewReady() {
   }, { immediate: true, flush: "post" });
   return ready;
 }
+
+/** 让尚未靠近视口的节点立即挂载预览，供读取实际尺寸和画布截图使用；元素为节点外框。 */
+export function revealNodePreviews(elements: Iterable<Element>) {
+  const host = (globalThis as typeof globalThis & { [previewObserverKey]?: PreviewObserver })[previewObserverKey];
+  if (!host) return;
+  for (const element of elements) {
+    host.targets.get(element)?.forEach(value => { value.value = true; });
+    if (host.targets.delete(element)) host.observer.unobserve(element);
+  }
+}
