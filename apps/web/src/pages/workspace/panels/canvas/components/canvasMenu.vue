@@ -81,6 +81,7 @@ import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canvasFile";
+import { currentShare } from "@/lib/share/session";
 import { findRemainingCanvas } from "../canvasFiles";
 import { providerBalances, refreshProviderBalance } from "@/lib/providerBilling";
 import { multiTenantEnabled, toonflowAccountToken } from "@/stores/settings";
@@ -471,17 +472,20 @@ async function removeCanvas(canvas: Canvas) {
     });
     // coordinator 自己进入保存临界区，必须在上一次 flush 完成后调用，避免重入保存队列。
     if (performFileAction) await performFileAction(directory, "delete", id);
-    await props.flushSave(async () => {
-      checkCanvasDirectory(directory);
-      const retainedNodes = (await Promise.all((await listCanvases(directory, "", true)).canvases.map(canvas => readNodes(canvas.id)))).flat();
-      const assetDirectories = getCanvasAssetDirectories(removedNodes, retainedNodes);
-      checkCanvasDirectory(directory);
-      const results = await Promise.allSettled(assetDirectories.map(path => files.remove(path, true).catch(error => {
-        if (!axios.isAxiosError<{ data?: { code?: string } }>(error) || error.response?.data.data?.code !== "ENOENT") throw error;
-      })));
-      const failed = results.flatMap((result, index) => result.status === "rejected" ? [assetDirectories[index]] : []);
-      if (failed.length) throw new Error(`画布已删除，但 ${failed.length} 个素材目录清理失败：${failed.join("、")}`);
-    });
+    const isShared = currentShare.value?.directory === directory;
+    if (!isShared) {
+      await props.flushSave(async () => {
+        checkCanvasDirectory(directory);
+        const retainedNodes = (await Promise.all((await listCanvases(directory, "", true)).canvases.map(canvas => readNodes(canvas.id)))).flat();
+        const assetDirectories = getCanvasAssetDirectories(removedNodes, retainedNodes);
+        checkCanvasDirectory(directory);
+        const results = await Promise.allSettled(assetDirectories.map(path => files.remove(path, true).catch(error => {
+          if (!axios.isAxiosError<{ data?: { code?: string } }>(error) || error.response?.data.data?.code !== "ENOENT") throw error;
+        })));
+        const failed = results.flatMap((result, index) => result.status === "rejected" ? [assetDirectories[index]] : []);
+        if (failed.length) throw new Error(`画布已删除，但 ${failed.length} 个素材目录清理失败：${failed.join("、")}`);
+      });
+    }
     if (props.directory === directory) ElMessage.success("画布已删除");
   } catch (err) {
     if (props.directory === directory) ElMessage.error(errorMessage(err, "删除画布失败"));

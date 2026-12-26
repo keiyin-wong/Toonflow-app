@@ -1,10 +1,12 @@
 // 共享项目在本机一侧的文件同步：推送本地新文件、下载服务器上的文件、全量对账。结构文档由浏览器实时同步，这里跳过。
 import { randomUUID } from "node:crypto";
 import { watch } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeAtomic } from "@toonflow/file";
+import { dirname, posix, relative, resolve } from "node:path";
+import { lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeAtomic } from "@toonflow/file";
 import conf from "@/utils/conf";
-import type { FileInfo } from "@/utils/share/host";
+import { removeWorkspaceFile } from "@/utils/workspace/files";
+import type { FileInfo, TombstoneEntry } from "@/utils/share/host";
+import { extractBlendReferencesFromFile, extractPathsFromText, extractPathsFromValue, textContainsPath } from "@/utils/share/trash";
 
 export const markerName = "toonflowShare.json";
 const stateFolder = ".toonflowShare";
@@ -59,9 +61,147 @@ async function remoteJson<T>(response: Response): Promise<T> {
   return body.data as T;
 }
 
+type TrashSummary = { hash: string; hashes?: string[]; trashedAt: number; actionId: string };
+type ManifestWithTrash = { files: Record<string, FileInfo>; trash: Record<string, TrashSummary>; tombstones: Record<string, TombstoneEntry>; supportsTrash: boolean };
+
+function collectDeletedHashes(trash?: TrashSummary, tombstone?: TombstoneEntry) {
+  const hashes = new Set<string>();
+  if (trash?.hash) hashes.add(trash.hash);
+  for (const h of trash?.hashes ?? []) if (h) hashes.add(h);
+  if (tombstone?.hash) hashes.add(tombstone.hash);
+  for (const h of tombstone?.hashes ?? []) if (h) hashes.add(h);
+  return hashes;
+}
+
 async function manifest(marker: Marker) {
   const server = remote(marker);
   return remoteJson<Record<string, FileInfo>>(await fetch(server.url("files/manifest", { projectId: marker.id }), { headers: server.headers, signal: transferTimeout() }));
+}
+
+async function manifestWithTrash(marker: Marker): Promise<ManifestWithTrash> {
+  const server = remote(marker);
+  const response = await fetch(server.url("files/manifest", { projectId: marker.id, withTrash: "1" }), { headers: server.headers, signal: transferTimeout() });
+  const supportsTrash = response.headers.get("x-toonflow-share-trash") === "1";
+  if (supportsTrash) {
+    const data = await remoteJson<{ files: Record<string, FileInfo>; trash?: Record<string, TrashSummary>; tombstones?: Record<string, TombstoneEntry> }>(response);
+    return { files: data.files ?? {}, trash: data.trash ?? {}, tombstones: data.tombstones ?? {}, supportsTrash: true };
+  }
+  const files = await remoteJson<Record<string, FileInfo>>(response);
+  return { files: files ?? {}, trash: {}, tombstones: {}, supportsTrash: false };
+}
+
+const localTextDocExt = /\.(?:md|markdown|txt|json|yaml|yml|xml|html|htm|csv|srt|vtt|ass)$/i;
+
+/** 扫描本机工作区内的结构文档、文本文档与活跃 `.blend` 场景文件引用（定点循环，消除遍历顺序依赖）；若任一文档或场景无法读取/解析，返回 ok: false 以阻止删除任何本地副本。 */
+async function scanLocalReferences(directory: string): Promise<{ ok: true; isReferenced(path: string): boolean } | { ok: false }> {
+  const activeNodeIds = new Set<string>();
+  const referencedLower = new Set<string>();
+  const blendAbsolutePaths = new Set<string>();
+  const blendBasenames = new Set<string>();
+  const blendFilenamePatterns: RegExp[] = [];
+  const blendPathPatterns: RegExp[] = [];
+  const normalizedTexts: string[] = [];
+  const scanCandidates: string[] = [];
+
+  const walk = async (folder: string) => {
+    for (const entry of await readdir(absolute(directory, folder || "."), { withFileTypes: true }).catch(() => [])) {
+      const path = cleanPath(folder ? `${folder}/${entry.name}` : entry.name);
+      if (!path) continue;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile() && path !== markerName) {
+        if (await isDocument(absolute(directory, path))) {
+          const text = await readFile(absolute(directory, path), "utf8").catch(() => null);
+          if (text === null) throw new Error("read_doc_failed");
+          const parsed = JSON.parse(text) as { toonflowCanvas?: unknown; toonflowVideo?: unknown; nodes?: unknown[] };
+          if (parsed?.toonflowCanvas !== true && parsed?.toonflowVideo !== true) throw new Error("unknown_doc");
+          if (Array.isArray(parsed.nodes)) {
+            for (const node of parsed.nodes) {
+              if (node && typeof node === "object" && typeof (node as { id?: unknown }).id === "string") {
+                activeNodeIds.add((node as { id: string }).id.toLowerCase());
+              }
+            }
+          }
+          const paths = new Set<string>();
+          const texts: string[] = [];
+          const walked = extractPathsFromValue(parsed, paths, texts);
+          if (walked.depthExceeded) throw new Error("depth_exceeded");
+          for (const found of paths) referencedLower.add(found.toLowerCase());
+          for (const piece of texts) normalizedTexts.push(piece.replaceAll("\\", "/").toLowerCase());
+        } else if (localTextDocExt.test(path) || /\.blend$/i.test(path)) {
+          scanCandidates.push(path);
+        }
+      }
+    }
+  };
+
+  const isReferenced = (path: string) => {
+    const lower = path.replaceAll("\\", "/").toLowerCase();
+    if (referencedLower.has(lower)) return true;
+    const parts = lower.split("/");
+    if (parts[0] === "assets" && parts.length >= 3 && activeNodeIds.has(parts[1]!)) return true;
+    const suffix = `/${lower}`;
+    for (const abs of blendAbsolutePaths) {
+      if (abs === lower || abs.endsWith(suffix)) return true;
+    }
+    const base = posix.basename(lower);
+    if (blendBasenames.has(base)) return true;
+    if (blendPathPatterns.some(re => re.test(lower))) return true;
+    if (blendFilenamePatterns.some(re => re.test(base))) return true;
+    const encoded = lower.split("/").map(part => encodeURIComponent(part)).join("/");
+    for (const text of normalizedTexts) {
+      if (textContainsPath(text, lower)) return true;
+      if (encoded !== lower && textContainsPath(text, encoded)) return true;
+    }
+    return false;
+  };
+
+  const isActiveFile = (path: string) => {
+    const lower = path.replaceAll("\\", "/").toLowerCase();
+    return lower.split("/")[0] !== "assets" || isReferenced(path);
+  };
+
+  try {
+    await walk("");
+    const scanned = new Set<string>();
+    let progress = true;
+    while (progress) {
+      progress = false;
+      for (const path of scanCandidates) {
+        if (scanned.has(path)) continue;
+        if (!isActiveFile(path)) continue;
+        scanned.add(path);
+        progress = true;
+        if (/\.blend$/i.test(path)) {
+          const blendRefs = await extractBlendReferencesFromFile(absolute(directory, path), path);
+          if (!blendRefs.ok) return { ok: false };
+          for (const found of blendRefs.relativePaths) referencedLower.add(found);
+          for (const abs of blendRefs.absolutePaths) blendAbsolutePaths.add(abs);
+          for (const base of blendRefs.basenames) blendBasenames.add(base);
+          blendFilenamePatterns.push(...blendRefs.filenamePatterns);
+          blendPathPatterns.push(...blendRefs.pathPatterns);
+        } else {
+          const info = await stat(absolute(directory, path)).catch(() => null);
+          if (!info?.isFile() || info.size > 2 * 1024 * 1024) return { ok: false };
+          const text = await readFile(absolute(directory, path), "utf8");
+          if (/\.json$/i.test(path) && text.trim()) {
+            const paths = new Set<string>();
+            const texts: string[] = [];
+            const walked = extractPathsFromValue(JSON.parse(text), paths, texts);
+            if (walked.depthExceeded) return { ok: false };
+            for (const found of paths) referencedLower.add(found.toLowerCase());
+            for (const piece of texts) normalizedTexts.push(piece.replaceAll("\\", "/").toLowerCase());
+          } else {
+            normalizedTexts.push(text.replaceAll("\\", "/").toLowerCase());
+            for (const found of extractPathsFromText(text)) referencedLower.add(found.toLowerCase());
+          }
+        }
+      }
+    }
+  } catch {
+    return { ok: false };
+  }
+
+  return { ok: true, isReferenced };
 }
 
 /** 项目根目录的 exports 只留在本机；本地扫描、远端清单和单文件传输共用此规则。 */
@@ -130,7 +270,11 @@ async function upload(directory: string, marker: Marker, path: string, hash: str
   const server = remote(marker);
   const file = Bun.file(absolute(directory, path));
   const response = await fetch(server.url("files/put", { projectId: marker.id, path, hash, ...(from ? { from } : {}) }), {
-    method: "PUT", headers: { ...server.headers, "Content-Type": "application/octet-stream" }, body: file, signal: transferTimeout(file.size),
+    method: "PUT",
+    // 新版客户端仅对未同步过的新增/重加文件或本地已引用文件发起上传，带协议头告知服务端不要当作旧版垃圾忽略。
+    headers: { ...server.headers, "Content-Type": "application/octet-stream", "x-toonflow-share-trash": "1" },
+    body: file,
+    signal: transferTimeout(file.size),
   });
   return remoteJson<FileInfo>(response);
 }
@@ -209,7 +353,7 @@ export function pullFiles(directory: string, paths: string[]) {
   });
 }
 
-/** 全量对账（后台任务）：服务器有、本地没有或较旧的下载；本地新增或修改的上传；两边都改过的保留冲突副本后下载。 */
+/** 全量对账（后台任务）：服务器有、本地没有或较旧的下载；本地新增或修改的上传；已移入服务器回收站且本地未引用未改动的冗余副本不再上传并安全清理。 */
 export function startSync(directory: string, from?: string) {
   const running = jobs.get(directory);
   if (running?.progress.running) return running.progress;
@@ -217,10 +361,12 @@ export function startSync(directory: string, from?: string) {
   const promise = serial(directory, async () => {
     const marker = await readMarker(directory);
     const state = await readState(directory);
-    const files = await manifest(marker);
+    const { files, trash, tombstones } = await manifestWithTrash(marker);
     const local = await scan(directory);
     const remotePaths = Object.keys(files).filter(path => cleanPath(path) === path);
     const paths = [...new Set([...local, ...remotePaths])];
+    const hasDeletedRecords = Object.keys(trash).length > 0 || Object.keys(tombstones).length > 0;
+    const localRefs = hasDeletedRecords ? await scanLocalReferences(directory) : null;
     progress.total = paths.length;
     progress.phase = "同步文件";
     let lastSave = Date.now();
@@ -232,8 +378,20 @@ export function startSync(directory: string, from?: string) {
         const info = files[path];
         const hash = await localHash(directory, state, path);
         const synced = state.files[path]?.synced;
+        const deletedHashes = !info ? collectDeletedHashes(trash[path], tombstones[path]) : null;
         if (hash && hash === info?.hash) state.files[path]!.synced = hash;
-        else if (hash && (!info || synced === info.hash)) {
+        else if (hash && deletedHashes?.has(hash) && synced === hash) {
+          // 仅当本机曾同步过这个已删除版本（synced === hash）时按已删处理；若本机从未同步过（用户重新添加的文件），走下方正常上传，绝不删除本地副本。
+          if (localRefs?.ok && localRefs.isReferenced(path)) {
+            await upload(directory, marker, path, hash, from);
+            state.files[path]!.synced = hash;
+            progress.pushed++;
+            progress.bytes += state.files[path]!.size;
+          } else if (localRefs?.ok) {
+            await rm(absolute(directory, path), { force: true });
+            delete state.files[path];
+          }
+        } else if (hash && (!info || synced === info.hash)) {
           // 服务器没有，或服务器自上次同步后没变：本地较新，上传。
           await upload(directory, marker, path, hash, from);
           state.files[path]!.synced = hash;
@@ -270,6 +428,97 @@ export function startSync(directory: string, from?: string) {
   });
   jobs.set(directory, { promise, progress });
   return progress;
+}
+
+/** 收到服务器 fileTrashed 事件后，在本地确认无文档引用且未改动的前提下安全清理冗余副本。 */
+export function cleanupTrashedLocalFiles(directory: string, items: { path: string; hash?: string }[]) {
+  return serial(directory, async () => {
+    await readMarker(directory);
+    if (!items.length) return { removed: [] as string[], kept: [] as string[] };
+    const refs = await scanLocalReferences(directory);
+    if (!refs.ok) return { removed: [] as string[], kept: items.map(item => item.path) };
+    const state = await readState(directory);
+    const removed: string[] = [];
+    const kept: string[] = [];
+    for (const item of items) {
+      const path = cleanPath(item.path);
+      if (!path) continue;
+      if (refs.isReferenced(path)) { kept.push(path); continue; }
+      const hash = await localHash(directory, state, path);
+      if (!hash) { delete state.files[path]; continue; }
+      const synced = state.files[path]?.synced;
+      // 仅当本机确实同步过该版本（synced === hash）且与服务器移入回收站的版本哈希一致时才删除本地冗余副本。
+      if (item.hash && hash === item.hash && synced === hash) {
+        await rm(absolute(directory, path), { force: true });
+        delete state.files[path];
+        removed.push(path);
+      } else {
+        kept.push(path);
+      }
+    }
+    await writeState(directory, state);
+    return { removed, kept };
+  });
+}
+
+/**
+ * 删除工作区文件或目录：非共享项目保持原行为；共享项目的普通文件先请求共享服务器校验引用并移入 14 天回收站。
+ * 仍有画布、节点、剪辑或文档引用，或项目文档不可读时拒绝删除并保留文件。
+ */
+export async function removeSharedWorkspaceFile(directory: string, targetPath: string, recursive = false, reason = "fileDelete") {
+  const marker = await readMarker(directory).catch(() => null);
+  if (!marker) return removeWorkspaceFile(directory, targetPath, recursive);
+
+  const rel = cleanPath(relative(directory, targetPath));
+  if (!rel || rel === markerName) return removeWorkspaceFile(directory, targetPath, recursive);
+
+  const info = await lstat(targetPath);
+  if (info.isFile() && await isDocument(targetPath)) {
+    return removeWorkspaceFile(directory, targetPath, recursive);
+  }
+  if (info.isDirectory() && !recursive) {
+    return removeWorkspaceFile(directory, targetPath, false);
+  }
+
+  // 收集要删除的普通文件相对路径（跳过隐藏目录、exports 与结构文档）。
+  const candidates: string[] = [];
+  const collect = async (abs: string, currentRel: string) => {
+    const entryInfo = await lstat(abs);
+    if (entryInfo.isDirectory()) {
+      for (const child of await readdir(abs, { withFileTypes: true })) {
+        const nextRel = cleanPath(`${currentRel}/${child.name}`);
+        if (!nextRel || nextRel === markerName) continue;
+        await collect(resolve(abs, child.name), nextRel);
+      }
+    } else if (entryInfo.isFile() && !await isDocument(abs)) {
+      candidates.push(currentRel);
+    }
+  };
+  await collect(targetPath, rel);
+
+  if (candidates.length) {
+    const server = remote(marker);
+    const response = await fetch(server.url("files/trash", {}), {
+      method: "POST",
+      headers: { ...server.headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId: marker.id, paths: candidates, reason }),
+      signal: transferTimeout(),
+    });
+    const result = await remoteJson<{ actionId: string; trashed: string[]; kept: string[]; blocked?: string }>(response);
+    if (result.blocked) fail(`共享项目存在无法读取的文档，已中止删除：${result.blocked}`, 409);
+    if (result.kept.length) {
+      fail(`以下文件仍被共享项目使用，已保留：${result.kept.slice(0, 5).join("、")}${result.kept.length > 5 ? " 等" : ""}`, 409);
+    }
+  }
+
+  await removeWorkspaceFile(directory, targetPath, recursive);
+  if (candidates.length) {
+    await serial(directory, async () => {
+      const state = await readState(directory);
+      for (const path of candidates) delete state.files[path];
+      await writeState(directory, state);
+    }).catch(() => {});
+  }
 }
 
 const watchers = new Map<string, { close(): void; expires: number }>();

@@ -90,8 +90,23 @@ export async function readClipboardNodes(command: string, directory: string) {
     }
     path.forEach(id => checked.add(id));
   }
-  const hasWorkspaceFile = nodes.some(node => Object.values(node.data.outputs ?? {}).some(output => isNodeOutput(output)
-    && typeof output.value === "object" && !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(output.value.url)));
+  const hasWorkspacePath = (value: unknown, depth = 0): boolean => {
+    if (depth > 8 || value === null || value === undefined) return false;
+    if (typeof value === "string") {
+      const normalized = value.replaceAll("\\", "/").trim();
+      return normalized.length > 0 && normalized.length < 400
+        && !/^(?:[a-z][a-z\d+.-]*:|\/\/|\/)/i.test(normalized)
+        && /^[^:?#*<>|"]+\.[a-z0-9]{2,6}$/i.test(normalized)
+        && (normalized.includes("/") || /^assets$/i.test(normalized));
+    }
+    if (Array.isArray(value)) return value.some(item => hasWorkspacePath(item, depth + 1));
+    if (typeof value === "object") return Object.values(value).some(item => hasWorkspacePath(item, depth + 1));
+    return false;
+  };
+  const hasWorkspaceFile = nodes.some(node =>
+    Object.values(node.data.outputs ?? {}).some(output => isNodeOutput(output)
+      && typeof output.value === "object" && !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(output.value.url))
+    || hasWorkspacePath(node.data));
   if (hasWorkspaceFile && entry.directory !== directory) {
     throw new Error(entry.directory ? "此节点引用工作区文件，不能跨项目粘贴" : "节点剪贴数据缺少工作目录，请重新复制");
   }

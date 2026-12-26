@@ -62,6 +62,11 @@ export async function pullFiles(directory: string, paths: string[]) {
   return data.data;
 }
 
+export async function cleanupTrashedFiles(directory: string, items: { path: string; hash?: string }[]) {
+  const { data } = await local.post<{ data: { removed: string[]; kept: string[] } }>("/cleanup", { directory, items });
+  return data.data;
+}
+
 export async function startSync(directory: string, from?: string, wait = false) {
   const { data } = await local.post<{ data: SyncProgress | null }>("/sync", { directory, from, wait });
   return data.data;

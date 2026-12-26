@@ -17,7 +17,8 @@ import { listTools } from "@/utils/plugins/tools";
 import { runPluginDevelopment } from "@/utils/plugins/development";
 import { installMarketPlugin, installMarketPluginSchema, resolveMarketPlugin, searchPluginMarket, searchPluginMarketSchema } from "@/lib/pluginMarket";
 import { configuredWorkspaceRoot, isLocalHostRequest, isLocalWorkspaceRequest } from "@/utils/workspace";
-import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, removeWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { removeSharedWorkspaceFile } from "@/utils/share/client";
 import { getRuntimePlatform } from "@/lib/platform";
 import { thinkingLevels } from "@/lib/modelReasoning";
 
@@ -246,7 +247,7 @@ export async function getMcpTools(): Promise<McpTool[]> {
         await writeWorkspaceFile(source.path, bytes, args.exclusive);
       } else if (args.action === "mkdir") await mkdir(source.path);
       else if (destination) await renameWorkspaceFile(source.path, destination.path);
-      else await removeWorkspaceFile(directory!, source.path, args.recursive);
+      else await removeSharedWorkspaceFile(directory!, source.path, args.recursive, "mcpDelete");
     } finally { release(); }
     return { success: true };
   }));

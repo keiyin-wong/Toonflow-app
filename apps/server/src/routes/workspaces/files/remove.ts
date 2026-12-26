@@ -3,6 +3,7 @@ import { z } from "zod";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
+import { removeSharedWorkspaceFile } from "@/utils/share/client";
 
 const router = Router();
 
@@ -11,7 +12,7 @@ export default router.delete("/", validateFields({ directory: z.string().min(1).
   u.workspaceFile.protectWorkspaceRoot(directory, path);
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   try {
-    await u.workspaceFile.removeWorkspaceFile(directory, path, req.body.recursive === true);
+    await removeSharedWorkspaceFile(directory, path, req.body.recursive === true, "fileDelete");
   } finally { release(); }
   res.json(success());
 });

@@ -3,7 +3,7 @@
 // 因此所有人最终一致，同一条目以服务器最后收到的为准。见 docs/sharedProjects.md。
 import { ref, shallowRef } from "vue";
 import useWorkspaceFiles, { invalidateWorkspaceUrls, onWorkspaceChange, type WorkspaceChange } from "@/lib/workspaceFiles";
-import { colorOf, errorText, hostRequest, markerName, pullFiles, pushFiles, shareSettings, startSync, type ShareMarker } from "./api";
+import { cleanupTrashedFiles, colorOf, errorText, hostRequest, markerName, pullFiles, pushFiles, shareSettings, startSync, type ShareMarker } from "./api";
 import { decode, diff, encode, filePaths, type Entries, type Op } from "./entries";
 
 export type DocKind = "canvas" | "video";
@@ -37,13 +37,23 @@ export type DocAdapter = {
 };
 /** toonflow:share-docs-changed 事件的内容，路径相对工作区。 */
 export type ShareDocsChange = { directory: string; kind?: DocKind; added?: string; removed?: string; renamed?: { from: string; to: string } };
-type JoinResult ={ clientId: string; token: string; name: string; docs: Record<string, Record<string, string>>; peers: Peer[] };
-type DocState = { confirmed: Entries; pending: Map<string, { v: string | null; seq: number }>; kind?: DocKind };
+type JoinResult = {
+  clientId: string; token: string; name: string; docs: Record<string, Record<string, string>>; peers: Peer[];
+  renamedDocs?: Record<string, string>; removedDocs?: Record<string, number>;
+};
+type DocState = {
+  path: string;
+  serverPath: string;
+  confirmed: Entries;
+  pending: Map<string, { v: string | null; seq: number }>;
+  kind?: DocKind;
+};
 type ShareEvent =
   | { type: "ops"; doc: string; ops: Op[]; from: string; seq: number }
   | { type: "docRemoved"; doc: string; from: string }
   | { type: "docRenamed"; from: string; to: string; by: string }
   | { type: "fileChanged"; path: string; from?: string }
+  | { type: "fileTrashed"; path: string; hash?: string; actionId?: string; from?: string }
   | { type: "presence"; clientId: string; name: string; color: string; state: PresenceState | null }
   | { type: "leave"; clientId: string }
   | { type: "projectRemoved" };
@@ -100,6 +110,8 @@ export class ShareSession {
   private pushQueue = new Set<string>();
   private pushTimer?: ReturnType<typeof setTimeout>;
   private pushing: Promise<unknown> = Promise.resolve();
+  private cleanupQueue = new Map<string, string | undefined>();
+  private cleanupTimer?: ReturnType<typeof setTimeout>;
   private claims = new Map<string, { since: number; active: number; holders: Set<ClaimHolder> }>();
   private idleTimer?: ReturnType<typeof setInterval>;
   private stopWatching: () => void;
@@ -141,21 +153,75 @@ export class ShareSession {
       this.token = joined.token;
       this.projectName.value = joined.name;
       this.peers.value = joined.peers;
-      // 以服务器为准；自己尚未确认的改动保留并重发。
-      const pending = new Map([...this.docs].map(([path, state]) => [path, state.pending] as const));
-      const kinds = new Map([...this.docs].map(([path, state]) => [path, state.kind] as const));
-      this.docs = new Map(Object.entries(joined.docs).filter(([path]) => !isExportPath(path)).map(([path, entries]) => [path, { confirmed: new Map(Object.entries(entries)), pending: new Map(), kind: kinds.get(path) }]));
-      this.openEvents();
-      for (const [path, ops] of pending) if (ops.size) this.send(path, [...ops].map(([k, { v }]) => ({ k, v })));
-      this.status.value = "online";
-      for (const path of this.docs.keys()) this.refresh(path);
+      // 以服务器为准；断线前未确认的编辑只应用到已有文档或服务器确认的新名称，绝不用残片凭空造画布。
       const known = await this.knownDocs;
-      for (const [key, adapter] of this.adapters) {
-        if (this.docs.has(key)) continue;
-        if (known.has(key.toLowerCase())) void this.discard(key);
-        else if (adapter.snapshot) this.local(key, this.adapterKinds.get(key)!, adapter.snapshot());
+      if (this.closed) return void this.host("leave", { token: joined.token }).catch(() => {});
+      const prevDocs = this.docs;
+      this.docs = new Map(Object.entries(joined.docs).filter(([path]) => !isExportPath(path)).map(([path, entries]) => [path, {
+        path, serverPath: path, confirmed: new Map(Object.entries(entries)), pending: new Map(), kind: prevDocs.get(path)?.kind,
+      }]));
+      this.openEvents();
+      this.status.value = "online";
+      const handledMissing = new Set<string>();
+      const pendingFileOps: Promise<unknown>[] = [];
+
+      for (const [oldPath, prevState] of prevDocs) {
+        if (!prevState.pending.size) continue;
+        const pendingOps = [...prevState.pending].map(([k, { v }]) => ({ k, v }));
+        const existingKey = this.docKey(oldPath);
+        const existing = this.docs.get(existingKey);
+        if (existing) {
+          this.send(existing, pendingOps);
+          continue;
+        }
+        // 断网期间他人把该已同步画布重命名：把未发送编辑应用到新名称，并迁移已打开的面板与本地文件。
+        const renamedTo = prevState.confirmed.size > 0 ? this.resolveServerRename(joined.renamedDocs, oldPath) : null;
+        if (renamedTo) {
+          const targetState = this.docs.get(renamedTo);
+          if (targetState) {
+            this.send(targetState, pendingOps);
+            pendingFileOps.push(this.applyReconnectRename(oldPath, renamedTo, prevState.kind ?? this.adapterKinds.get(oldPath)));
+            handledMissing.add(oldPath.toLowerCase());
+            continue;
+          }
+        }
+        // 断网期间他人删除了已同步画布：绝不缩成残片也不发往服务器，把完整本地版本留底到 .toonflowShare/removed。
+        const wasSynced = prevState.confirmed.size > 0 || known.has(oldPath.toLowerCase()) || this.hasTrackedKey(joined.removedDocs, oldPath);
+        if (wasSynced) {
+          const fullDoc = this.fullLocalDoc(oldPath, prevState);
+          handledMissing.add(oldPath.toLowerCase());
+          pendingFileOps.push(this.discard(oldPath, fullDoc));
+          continue;
+        }
+        // 断网前本机刚新建、从未同步的文档：仅在拥有完整画布/工程内容时作为新文档发送，绝不发送残片。
+        const fullDoc = this.fullLocalDoc(oldPath, prevState);
+        const kind = prevState.kind ?? this.adapterKinds.get(oldPath) ?? kindOf(fullDoc);
+        if (fullDoc && kind) {
+          this.local(oldPath, kind, fullDoc);
+          handledMissing.add(oldPath.toLowerCase());
+        }
       }
+
+      for (const [key, adapter] of [...this.adapters]) {
+        if (this.docs.has(key) || handledMissing.has(key.toLowerCase())) continue;
+        const renamedTo = this.resolveServerRename(joined.renamedDocs, key);
+        if (renamedTo && this.docs.has(renamedTo)) {
+          pendingFileOps.push(this.applyReconnectRename(key, renamedTo, this.adapterKinds.get(key)));
+          continue;
+        }
+        if (known.has(key.toLowerCase()) || this.hasTrackedKey(joined.removedDocs, key)) {
+          pendingFileOps.push(this.discard(key, adapter.snapshot?.()));
+        } else if (adapter.snapshot) {
+          this.local(key, this.adapterKinds.get(key)!, adapter.snapshot());
+        }
+      }
+
+      for (const path of this.docs.keys()) this.refresh(path);
+      if (pendingFileOps.length) await Promise.all(pendingFileOps);
       await this.adoptLocalDocs(known);
+      // 先等未确认改动和离线新建文档全部落到服务器，再开始文件对账，确保自动恢复与 14 天后重传都能看到最新引用。
+      await this.sending;
+      if (this.closed) return;
       this.rememberDocs();
       this.error.value = "";
       this.sendPresence();
@@ -231,6 +297,7 @@ export class ShareSession {
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.presenceTimer);
     clearTimeout(this.pushTimer);
+    clearTimeout(this.cleanupTimer);
     if (this.knownTimer) { clearTimeout(this.knownTimer); void this.writeKnownDocs(this.knownText); }
     clearInterval(this.heartbeat);
     clearInterval(this.syncTimer);
@@ -247,14 +314,71 @@ export class ShareSession {
 
   // ---- 文档 ----
 
-  private display(path: string) {
-    const state = this.docs.get(path);
+  private entriesOfState(state: DocState | undefined) {
     const entries: Entries = new Map(state?.confirmed);
     for (const [k, { v }] of state?.pending ?? []) {
       if (v === null) entries.delete(k);
       else entries.set(k, v);
     }
     return entries;
+  }
+
+  private display(path: string) {
+    return this.entriesOfState(this.docs.get(path));
+  }
+
+  private materializeEntries(entries: Entries, kind?: DocKind) {
+    const doc = decode(entries);
+    const resolved = kind ?? kindOf(doc);
+    return resolved === "canvas" ? { toonflowCanvas: true, ...doc } : resolved === "video" ? { toonflowVideo: true, ...doc } : doc;
+  }
+
+  private fullLocalDoc(path: string, state: DocState): Record<string, unknown> | undefined {
+    const adapterDoc = this.adapters.get(path)?.snapshot?.();
+    if (adapterDoc && kindOf(adapterDoc)) return adapterDoc;
+    const entries = this.entriesOfState(state);
+    if (entries.get("toonflowCanvas") !== "true" && entries.get("toonflowVideo") !== "true") return undefined;
+    return this.materializeEntries(entries, state.kind ?? this.adapterKinds.get(path));
+  }
+
+  private hasTrackedKey(record: Record<string, unknown> | undefined, path: string) {
+    if (!record) return false;
+    return Object.keys(record).some(key => same(key, path));
+  }
+
+  private resolveServerRename(renamedDocs: Record<string, string> | undefined, path: string): string | null {
+    if (!renamedDocs) return null;
+    let current = path.replaceAll("\\", "/");
+    const visited = new Set<string>();
+    while (!visited.has(current.toLowerCase())) {
+      visited.add(current.toLowerCase());
+      const entry = Object.entries(renamedDocs).find(([key]) => same(key, current));
+      if (!entry) break;
+      current = entry[1].replaceAll("\\", "/");
+    }
+    if (same(current, path)) return null;
+    const resolved = this.docKey(current);
+    return this.docs.has(resolved) ? resolved : null;
+  }
+
+  private async applyReconnectRename(from: string, to: string, kind?: DocKind) {
+    const fromKey = this.docKey(from);
+    clearTimeout(this.writeTimers.get(fromKey));
+    this.writeTimers.delete(fromKey);
+    const adapter = this.adapters.get(fromKey);
+    if (adapter) {
+      this.adapters.delete(fromKey);
+      if (!this.adapters.has(to)) this.adapters.set(to, adapter);
+    }
+    const adapterKind = this.adapterKinds.get(fromKey);
+    if (adapterKind) {
+      this.adapterKinds.delete(fromKey);
+      if (!this.adapterKinds.has(to)) this.adapterKinds.set(to, adapterKind);
+    }
+    const targetState = this.docs.get(to);
+    if (targetState && (kind ?? adapterKind)) targetState.kind ??= kind ?? adapterKind;
+    await this.files.rename(fromKey, to).catch(() => this.scheduleWrite(to));
+    this.announce({ renamed: { from: fromKey, to }, kind: kind ?? adapterKind });
   }
 
   /** 面板绑定文档：之后远端改动交给面板应用。已连接时立即应用服务器版本。 */
@@ -283,44 +407,111 @@ export class ShareSession {
   }
 
   private materialize(path: string, kind?: DocKind) {
-    const doc = decode(this.display(path));
-    const resolved = kind ?? kindOf(doc);
-    return resolved === "canvas" ? { toonflowCanvas: true, ...doc } : resolved === "video" ? { toonflowVideo: true, ...doc } : doc;
+    return this.materializeEntries(this.display(path), kind);
   }
 
   /** 本地改动：与当前显示比较，只发送变化的条目。未连接时不接受（界面此时已遮住，避免离线改动覆盖服务器）。 */
   local(path: string, kind: DocKind, doc: Record<string, unknown>) {
     if (!this.online || isExportPath(path)) return false;
     const key = this.docKey(path);
-    const state = this.docs.get(key) ?? { confirmed: new Map(), pending: new Map(), kind };
+    const state = this.docs.get(key) ?? { path: key, serverPath: key, confirmed: new Map(), pending: new Map(), kind };
     state.kind = kind;
     this.docs.set(key, state);
     const before = this.display(key);
-    const ops = diff(before, encodeDoc(kind, doc));
+    const after = encodeDoc(kind, doc);
+    const ops = diff(before, after);
     if (!ops.length) return true;
+    const removedPrefixes: string[] = [];
     for (const op of ops) {
       const node = /^nodes\/(.+)$/.exec(op.k)?.[1];
-      if (node) this.touch(nodeLockKey(node));
+      if (node) {
+        this.touch(nodeLockKey(node));
+        if (op.v === null) removedPrefixes.push(`assets/${node}`);
+      }
     }
     if (kind === "video" && ops.some(op => !op.k.startsWith("markers"))) this.touch(videoLockKey(key));
-    this.send(key, ops);
-    // 文档里新出现的文件路径立即推送，别人收到条目时文件已在服务器上（或很快到达）。
     const known = filePaths(before.values());
-    for (const path of filePaths(ops.flatMap(op => (op.v === null ? [] : [op.v])))) if (!known.has(path)) this.pushQueue.add(path);
+    const currentPaths = filePaths(after.values());
+    const removedPaths = [...known].filter(item => !currentPaths.has(item) && !isExportPath(item));
+    const trashRequest = (removedPrefixes.length || removedPaths.length)
+      ? { paths: removedPaths, prefixes: removedPrefixes, reason: kind === "canvas" ? "nodeDelete" : "videoEditDelete", actionId: crypto.randomUUID() }
+      : undefined;
+    this.send(state, ops, trashRequest);
+    // 文档里新出现的文件路径立即推送，别人收到条目时文件已在服务器上（或很快到达）。
+    for (const item of filePaths(ops.flatMap(op => (op.v === null ? [] : [op.v])))) if (!known.has(item)) this.pushQueue.add(item);
     this.flushPushes();
     return true;
   }
 
-  private send(path: string, ops: Op[]) {
-    const state = this.docs.get(path) ?? { confirmed: new Map(), pending: new Map() };
-    this.docs.set(path, state);
+  /** 只在已有完整文档（自带类型标记或面板快照完整）时构造全量 ops；绝不给残片硬塞标记。 */
+  private fullDocOps(state: DocState): Op[] {
+    const entries = this.entriesOfState(state);
+    if (entries.get("toonflowCanvas") === "true" || entries.get("toonflowVideo") === "true") {
+      return [...entries].map(([k, v]) => ({ k, v }));
+    }
+    const adapter = this.adapters.get(state.path);
+    const snapshot = adapter?.snapshot?.();
+    const kind = state.kind ?? this.adapterKinds.get(state.path) ?? kindOf(snapshot);
+    if (snapshot && kind) {
+      return [...encodeDoc(kind, snapshot)].map(([k, v]) => ({ k, v }));
+    }
+    return [];
+  }
+
+  private send(state: DocState, ops: Op[], trashRequest?: { paths: string[]; prefixes: string[]; reason: string; actionId: string }) {
     const seq = ++this.seq;
     for (const op of ops) state.pending.set(op.k, { v: op.v, seq });
-    // 按顺序发送，服务器收到的先后与本地修改顺序一致。
+    // 绑定到该次编辑所属的 DocState 实例：只对该实例自身已排队的编辑跟随重命名，新建同名画布拿到全新实例、绝不混串。
     this.sending = this.sending.then(async () => {
       if (this.closed) return;
-      try { await this.host("ops", { token: this.token, doc: path, ops, seq }); }
-      catch (error) {
+      try {
+        const targetPath = state.serverPath;
+        const hasMarker = ops.some(op => (op.k === "toonflowCanvas" || op.k === "toonflowVideo") && op.v === "true");
+        // 若文档尚未获得服务器确认（例如上次建档请求闪断失败）且拥有完整内容，改为发送整份文档，避免局部编辑被拒。
+        let sendOps = ops;
+        let sendSeq = seq;
+        if (state.confirmed.size === 0 && !hasMarker) {
+          const fullOps = this.fullDocOps(state);
+          if (fullOps.some(op => (op.k === "toonflowCanvas" || op.k === "toonflowVideo") && op.v === "true")) {
+            sendOps = fullOps;
+            sendSeq = ++this.seq;
+            for (const op of sendOps) state.pending.set(op.k, { v: op.v, seq: sendSeq });
+          }
+        }
+        const reply = await this.host<{ n: number; doc?: string; rejected?: "missing" | "removed" }>("ops", {
+          token: this.token, doc: targetPath, ops: sendOps, seq: sendSeq,
+        });
+        if (reply?.doc && !same(reply.doc, targetPath)) {
+          state.serverPath = reply.doc;
+        } else if (reply?.rejected) {
+          if (this.docs.get(state.path) !== state) return;
+          const unconfirmed = state.confirmed.size === 0;
+          if (reply.rejected === "missing" || unconfirmed) {
+            // 服务器尚未收到创建请求（如建档闪断）：绝不删除作者本地画布，仅在有完整文档时重发整份文档。
+            const fullOps = this.fullDocOps(state);
+            if (fullOps.some(op => (op.k === "toonflowCanvas" || op.k === "toonflowVideo") && op.v === "true")) {
+              const retrySeq = ++this.seq;
+              for (const op of fullOps) state.pending.set(op.k, { v: op.v, seq: retrySeq });
+              await this.host("ops", { token: this.token, doc: state.serverPath, ops: fullOps, seq: retrySeq });
+            }
+          } else {
+            // 确实是被别人真删的已同步文档：把完整本地版本挪入 .toonflowShare/removed 留底，绝不直接永久删除。
+            const fullDoc = this.fullLocalDoc(state.path, state);
+            this.docs.delete(state.path);
+            await this.discard(state.path, fullDoc);
+            return;
+          }
+        }
+        if (trashRequest && !this.closed) {
+          await this.host("files/trash", {
+            projectId: this.marker.id, token: this.token,
+            paths: trashRequest.paths, prefixes: trashRequest.prefixes,
+            reason: trashRequest.reason, actionId: trashRequest.actionId,
+          }).catch(error => {
+            if ((error as { status?: number }).status !== 404) console.error("共享文件移入回收站失败", error);
+          });
+        }
+      } catch (error) {
         if ((error as { gone?: boolean }).gone) return this.markRemoved();
         this.error.value = errorText(error, "同步失败");
         if ((error as { status?: number }).status === 410) void this.connect();
@@ -416,12 +607,27 @@ export class ShareSession {
   }
 
   /** 别人在本机没开项目时删掉或移走的文档：挪进 .toonflowShare/removed，不删除；加 .removed 后缀，画布列表不再把它当画布，找回时去掉后缀挪回项目。 */
-  private async discard(path: string) {
+  private async discard(path: string, fullDoc?: Record<string, unknown>) {
+    clearTimeout(this.writeTimers.get(path));
+    this.writeTimers.delete(path);
     const kind = this.adapterKinds.get(path);
     this.adapters.get(path)?.removed?.();
     await this.files.mkdir(stateFolder).catch(() => {});
     await this.files.mkdir(removedFolder).catch(() => {});
     const target = `${removedFolder}/${Date.now()}-${path.replaceAll("/", "~")}.removed`;
+    if (fullDoc) {
+      const current = await this.files.readText(path).catch(() => "");
+      let viewport: unknown;
+      try { viewport = (JSON.parse(current) as { viewport?: unknown }).viewport; } catch { viewport = undefined; }
+      const text = docText(fullDoc, viewport);
+      if (text !== null) {
+        // 直接把完整本地版本写入隐藏的 removed 目录（不触发 localChange），再移除原路径，确保未落盘的编辑也不丢失。
+        await this.files.write(target, text).catch(error => console.error("共享文档留底失败", path, error));
+        await this.files.remove(path).catch(() => {});
+        this.announce({ removed: path, kind });
+        return;
+      }
+    }
     await this.files.rename(path, target).catch(error => console.error("共享文档留底失败", path, error));
     this.announce({ removed: path, kind });
   }
@@ -450,21 +656,63 @@ export class ShareSession {
       if (this.docs.has(key)) {
         const target = change.target.replaceAll("\\", "/");
         const state = this.docs.get(key)!;
+        clearTimeout(this.writeTimers.get(key));
+        this.writeTimers.delete(key);
         this.docs.delete(key);
+        state.path = target;
         this.docs.set(target, state);
         const adapter = this.adapters.get(key);
         if (adapter) { this.adapters.delete(key); this.adapters.set(target, adapter); }
-        if (this.online) void this.host("docs/rename", { token: this.token, from: key, to: target }).catch(() => {});
+        const kind = this.adapterKinds.get(key);
+        if (kind) { this.adapterKinds.delete(key); this.adapterKinds.set(target, kind); }
+        // 把 docs/rename 放进 sending 串行队列：重命名之前已排队的编辑先落到旧名，重命名执行后再更新 state.serverPath，
+        // 紧随其后新建的同名画布将拥有全新 DocState 且排在 rename 之后，永不混串。
+        if (this.online) {
+          this.sending = this.sending.then(async () => {
+            if (this.closed) return;
+            const fromServer = state.serverPath;
+            await this.host("docs/rename", { token: this.token, from: fromServer, to: target }).catch(() => {});
+            state.serverPath = target;
+          });
+        } else {
+          state.serverPath = target;
+        }
       } else if (!hidden(change.target)) {
         this.pushQueue.add(change.target.replaceAll("\\", "/"));
         this.flushPushes();
       }
     } else if (change.type === "remove") {
-      // 只同步结构文档的删除；文件删除不同步，服务器保留，见 docs/sharedProjects.md。
+      // 删除结构文档后串行通知服务器，再把该文档曾引用的文件交由服务器校验并移入 14 天回收站。
+      const removedDocs: { key: string; prefixes: string[]; paths: string[] }[] = [];
       for (const key of [...this.docs.keys()]) {
         if (!same(key, path) && !key.toLowerCase().startsWith(`${path.toLowerCase()}/`)) continue;
+        const entries = this.display(key);
+        const prefixes = [...entries.keys()].flatMap(k => k.startsWith("nodes/") ? [`assets/${k.slice("nodes/".length)}`] : []);
+        const paths = [...filePaths(entries.values())].filter(item => !isExportPath(item));
+        removedDocs.push({ key, prefixes, paths });
         this.docs.delete(key);
-        if (this.online) void this.host("docs/remove", { token: this.token, doc: key }).catch(() => {});
+      }
+      if (removedDocs.length && this.online) {
+        const actionId = crypto.randomUUID();
+        this.sending = this.sending.then(async () => {
+          if (this.closed) return;
+          const allPrefixes: string[] = [];
+          const allPaths: string[] = [];
+          for (const item of removedDocs) {
+            await this.host("docs/remove", { token: this.token, doc: item.key }).catch(() => {});
+            allPrefixes.push(...item.prefixes);
+            allPaths.push(...item.paths);
+          }
+          if ((allPrefixes.length || allPaths.length) && !this.closed) {
+            await this.host("files/trash", {
+              projectId: this.marker.id, token: this.token,
+              paths: [...new Set(allPaths)], prefixes: [...new Set(allPrefixes)],
+              reason: "canvasDelete", actionId,
+            }).catch(error => {
+              if ((error as { status?: number }).status !== 404) console.error("画布关联文件移入回收站失败", error);
+            });
+          }
+        });
       }
     }
   }
@@ -475,10 +723,23 @@ export class ShareSession {
     if ("doc" in event && isExportPath(event.doc)) return;
     if (event.type === "docRenamed" && (isExportPath(event.from) || isExportPath(event.to))) return;
     if (event.type === "ops") {
-      const state = this.docs.get(event.doc) ?? { confirmed: new Map(), pending: new Map() };
-      this.docs.set(event.doc, state);
-      const before = event.from === this.clientId ? null : JSON.stringify([...this.display(event.doc)]);
-      const known = event.from === this.clientId ? null : filePaths(this.display(event.doc).values());
+      const directKey = this.docKey(event.doc);
+      let state = this.docs.get(directKey);
+      if (!state) {
+        // 本机刚把画布改名、docs/rename 仍在路上时，把指向旧 serverPath 的回传/并发 ops 归到已迁走的同一实例。
+        for (const candidate of this.docs.values()) {
+          if (same(candidate.serverPath, event.doc)) { state = candidate; break; }
+        }
+      }
+      if (!state) {
+        const hasMarker = event.ops.some(op => (op.k === "toonflowCanvas" || op.k === "toonflowVideo") && op.v === "true");
+        if (event.from === this.clientId && !hasMarker) return;
+        state = { path: directKey, serverPath: event.doc, confirmed: new Map(), pending: new Map() };
+        this.docs.set(directKey, state);
+      }
+      const docPath = state.path;
+      const before = event.from === this.clientId ? null : JSON.stringify([...this.display(docPath)]);
+      const known = event.from === this.clientId ? null : filePaths(this.display(docPath).values());
       for (const op of event.ops) {
         if (op.v === null) state.confirmed.delete(op.k);
         else state.confirmed.set(op.k, op.v);
@@ -487,28 +748,59 @@ export class ShareSession {
         for (const op of event.ops) if ((state.pending.get(op.k)?.seq ?? Infinity) <= event.seq) state.pending.delete(op.k);
         return;
       }
-      if (before === JSON.stringify([...this.display(event.doc)])) return;
-      this.refresh(event.doc);
+      if (before === JSON.stringify([...this.display(docPath)])) return;
+      this.refresh(docPath);
       // 别人的文档里出现本机没有的文件：下载后通知面板刷新。
       const fresh = [...filePaths(event.ops.flatMap(op => (op.v === null ? [] : [op.v])))].filter(path => !known!.has(path));
       if (fresh.length) void this.pull(fresh);
     } else if (event.type === "docRemoved") {
-      if (event.from === this.clientId) return;
+      if (!event.from || event.from === this.clientId) return;
       const key = this.docKey(event.doc);
-      const kind = this.docs.get(key)?.kind;
+      const state = this.docs.get(key);
+      const kind = state?.kind;
+      clearTimeout(this.writeTimers.get(key));
+      this.writeTimers.delete(key);
       this.docs.delete(key);
+      if (state && state.confirmed.size === 0 && state.pending.size > 0) {
+        // 本机从未确认过该文档：绝不直接删除作者唯一副本，移入 .toonflowShare/removed 留底。
+        void this.discard(key, this.fullLocalDoc(key, state));
+        return;
+      }
       const adapter = this.adapters.get(key);
       adapter?.removed?.();
       void this.files.remove(key).catch(() => {}).then(() => this.announce({ removed: key, kind }));
     } else if (event.type === "docRenamed") {
       if (event.by === this.clientId) return;
-      const state = this.docs.get(this.docKey(event.from));
-      if (state) { this.docs.delete(this.docKey(event.from)); this.docs.set(event.to, state); }
       const from = this.docKey(event.from);
+      clearTimeout(this.writeTimers.get(from));
+      this.writeTimers.delete(from);
+      const state = this.docs.get(from);
+      if (state) {
+        this.docs.delete(from);
+        state.path = event.to;
+        state.serverPath = event.to;
+        this.docs.set(event.to, state);
+      }
+      const adapter = this.adapters.get(from);
+      if (adapter) { this.adapters.delete(from); this.adapters.set(event.to, adapter); }
+      const kind = this.adapterKinds.get(from);
+      if (kind) { this.adapterKinds.delete(from); this.adapterKinds.set(event.to, kind); }
       void this.files.rename(event.from, event.to).catch(() => this.scheduleWrite(event.to))
         .then(() => this.announce({ renamed: { from, to: event.to }, kind: state?.kind }));
     } else if (event.type === "fileChanged") {
       if (event.from !== this.clientId) void this.pull([event.path]);
+    } else if (event.type === "fileTrashed") {
+      if (!isExportPath(event.path)) {
+        invalidateWorkspaceUrls(this.directory, event.path);
+        this.cleanupQueue.set(event.path, event.hash);
+        clearTimeout(this.cleanupTimer);
+        this.cleanupTimer = setTimeout(() => {
+          this.cleanupTimer = undefined;
+          const items = [...this.cleanupQueue].map(([path, hash]) => ({ path, ...(hash ? { hash } : {}) }));
+          this.cleanupQueue.clear();
+          if (items.length) void cleanupTrashedFiles(this.directory, items).catch(error => console.warn("清理本地回收站副本失败", error));
+        }, 300);
+      }
     } else if (event.type === "presence") {
       const peer = { clientId: event.clientId, name: event.name, color: event.color, state: event.state };
       const index = this.peers.value.findIndex(item => item.clientId === event.clientId);
