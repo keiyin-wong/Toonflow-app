@@ -25,10 +25,12 @@ const { initializeMcpRuntime } = await import("./utils/mcp/runtime");
 const { startMobileLinkRuntime } = await import("./utils/mobileLink");
 const { startMultiTenantRuntime } = await import("./utils/multiTenant");
 await startMultiTenantRuntime(app);
-app.listen(realPort, async (error?: Error) => {
+const server = app.listen(realPort, async (error?: Error) => {
   if (error) throw error;
   await initializeMcpRuntime(app, `http://127.0.0.1:${realPort}`, resolve(appDirectory, fromSource ? "packages/mcp/src/stdio.ts" : "build/mcp/stdio.js"));
   await startMobileLinkRuntime(app).catch(error => console.error("设备互联启动失败：", error));
   console.log(`[服务启动成功]: http://localhost:${realPort}`);
   console.log(`[启动耗时]: ${(Date.now() - startTime).toFixed(2)}ms`);
 });
+// 默认 5 分钟收不完请求就断开，网速慢时传大文件（共享项目素材、临时公网素材）必然失败；请求头仍限 60 秒。
+server.requestTimeout = 60 * 60 * 1000;

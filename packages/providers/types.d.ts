@@ -104,6 +104,19 @@ interface ProviderTools {
     convert(input: Uint8Array, options: AudioConvertOptions): Promise<{ data: Uint8Array; mimeType: string }>;
   };
   /**
+   * 把本地素材变成临时公网 https 链接，供只接受公网链接的平台使用：文件传到用户在 设置 › 工作区与共享 填写的共享服务器，24 小时后自动删除。
+   * 已是 https 链接的原样返回；同内容文件的链接剩余 12 小时以上时直接复用，不重复上传。单个文件不超过 100 MB，只支持常见图片、视频、音频格式。
+   * 应在提交生成任务前调用；没有配置服务器、连不上、密码不对或格式不支持时抛出可直接给用户看的中文错误，不要捕获后继续提交。
+   * 链接本身就是访问凭据，不要写进日志、错误信息或保存的任务数据。
+   * @example const videoUrl = await this.tool.publicUrl(request.videos[0]);
+   */
+  publicUrl(input: MediaInput | {
+    type: "file";
+    /** 工作区内的相对路径。 */
+    path: string;
+    mimeType?: string;
+  }): Promise<string>;
+  /**
    * 获取绑定当前工作区的原生 @renmu/fluent-ffmpeg 工厂，沿用链式调用、事件、流和 ffprobe 回调。
    * 仅显式文件路径经过工作区边界检查；原始参数、滤镜及清单中的间接 I/O 不是沙箱。
    * 宿主始终注入此入口，调用时检查 FFmpeg/FFprobe；没有工作目录的调试上下文不能使用。

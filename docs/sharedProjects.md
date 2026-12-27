@@ -94,7 +94,7 @@
 ## 接口
 
 共享服务器（`/api/share/*`，请求头 `x-toonflow-share-key` 带密码；事件流用加入时拿到的 token）：
-`info`、`projects`（列表）、`projects/create`、`join`、`events`（SSE）、`ops`、`docs/remove`、`docs/rename`、`presence`、`leave`、`files/manifest`（`withTrash=1` 时返回回收站与墓碑摘要并带 `x-toonflow-share-trash: 1` 响应头）、`files/get`、`files/put`、`files/trash`、`trash/list`、`trash/restore`。
+`info`、`projects`（列表）、`projects/create`、`join`、`events`（SSE）、`ops`、`docs/remove`、`docs/rename`、`presence`、`leave`、`files/manifest`（`withTrash=1` 时返回回收站与墓碑摘要并带 `x-toonflow-share-trash: 1` 响应头）、`files/get`、`files/put`、`files/trash`、`trash/list`、`trash/restore`；临时公网素材：`mediaLinks/find`、`mediaLinks/put`（带密码）、`media/<名字>`（下载，不需要密码）。
 
 本机（`/api/shareClient/*`，只允许本机页面）：`push`、`pull`、`sync`（全量对账，后台任务）、`status`（进度）、`cleanup`（清理本地未引用且未改动的回收站副本）。
 
@@ -227,6 +227,86 @@
 - 工作区显示「服务器上已没有这个共享项目」遮罩，「转为本地项目」删除 `toonflowShare.json`，内容保留；Agent 此时拒绝改画布和剪辑并给出同样提示。
 
 测试（2026-12-06）：A 删除 B 正在编辑的项目，B 立即显示遮罩；转为本地项目后标记删除、114 个文件保留；B 另一份指向同一项目的副本打开即显示遮罩；服务器上被删项目的目录已清除。
+
+## 临时公网素材
+
+有的模型服务只接受公网链接（如 API易 的 `muse-video-2.0`）。供应商把本地图片、视频、音频传到用户自己的共享服务器，换成临时 https 链接交给模型服务，24 小时后服务器自动删除。当前打开的项目不必是共享项目。
+
+### 使用条件
+
+- 本机：设置 › 工作区与共享 › 连接共享服务器 填好地址和共享密码，没有单独的设置项。地址须为公网 `https://`；`http://`、本机和内网地址会被拒绝（模型服务访问不到）。
+- 服务器：开启共享服务器，版本包含本功能；`/api/share/` 不能被反向代理的网站登录挡住。多租户模式不可用。
+- 共享项目的接口没有改动，新旧版本混用不受影响；旧版服务器只是不能生成临时链接，会提示先更新服务器。
+
+### 供应商用法
+
+```ts
+const url = await this.tool.publicUrl(request.videos[0]);
+```
+
+- 参数是 `MediaInput`（`base64`、`binary`、`url`），或 `{ type: "file", path }`（工作区内的相对路径）。已是 `https://` 链接的原样返回。类型说明见 `packages/providers/types.d.ts`。
+- 在提交生成任务之前调用，不要捕获错误后继续提交：没有服务器、连不上、密码不对、格式不支持时抛出中文错误，这时还没有向模型服务发出请求。
+- 链接本身就是访问凭据，不要写进日志、错误信息或任务数据。
+- 同内容文件的链接还剩 12 小时以上时直接复用；同一文件同时用在几处只传一次。
+
+### 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET mediaLinks/find?hash=&kind=` | 带密码。上传前先问，返回 `{ link }`，没有可复用的为 `null` |
+| `PUT mediaLinks/put?hash=&kind=` | 带密码，正文为文件原始字节（`application/octet-stream`），返回 `{ link: { name, mimeType, size, expiresAt } }` |
+| `GET`、`HEAD media/<name>` | 不需要密码，支持 Range；不存在、已到期、名字不对都是 404 |
+
+`hash` 是内容的 SHA-256，不符即拒绝。`kind`（`image`、`video`、`audio`）只用来区分同一种容器装的是视频还是音频。
+
+### 规则
+
+- 地址是 192 位随机数加后缀，不能列出。类型和后缀只按文件内容判断，不看上传方报的名字；支持 PNG、JPEG、GIF、WebP、AVIF，MP4、MOV、WebM、MKV、OGV，MP3、WAV、FLAC、OGG、AAC、M4A、WebA，其余（含 SVG、HTML、HEIC）拒绝。下载带固定类型、`nosniff` 和 CSP `sandbox`，不会被当成网页或脚本。
+- 单个文件 100 MB，合计 5 GB（正在上传的先占额度），同时最多 8 个上传；磁盘剩余不足 1 GB 时不再接收。60 秒没有新数据或总共超过 1 小时的上传中断，临时文件随即删除。
+- 文件放在数据目录的 `shareMedia/`，与 `share/` 并列，同步和 14 天回收站都不涉及。到期时间写在文件名里，没有索引文件，重启后照样到期；启动时和之后每分钟清理一次，到期瞬间就拒绝下载，仍在下载的连接也断开。关闭共享服务器后已发出的链接立即失效。
+- 这几个接口对同一地址限制输错密码：10 分钟内 10 次后返回 429，到时间前正确密码也不行。经本机反向代理时按 `X-Forwarded-For` 最后一项识别地址。共享项目的其他接口没有这项限制。
+- 独立 server 把收完一个请求的时限从默认的 5 分钟放宽到 1 小时（`apps/server/src/index.ts`），否则网速慢时大文件必然传不完；共享项目传文件同样受益。
+
+代码：`apps/server/src/utils/share/` 的 `mediaStore.ts`（存取与清理）、`mediaType.ts`（识别）、`media.ts`（密码与限速）、`publicLink.ts`（本机一侧），测试 `apps/server/tests/shareMedia.test.ts`。
+
+### 反向代理日志（Caddy）
+
+Caddy 默认只隐藏 `Cookie` 和 `Authorization`，共享密码请求头和临时链接会原样进日志，需要过滤。访问日志和默认日志都要改：反向代理出错时（如 server 正在重启），完整请求写在默认日志（journald）里。以下写法在 Caddy 2.6.2 实测。
+
+文件最开头加全局块（已有全局块则并进去）：
+
+```caddyfile
+{
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Toonflow-Share-Key delete
+				request>uri regexp (?i)(/api/share/media/)[^?]+ ${1}***
+			}
+		}
+	}
+}
+```
+
+Toonflow 站点的 `log` 块里，把 `format json` 换成同样的 `format filter { … }`，`output` 不变。改完先 `caddy adapt --config /etc/caddy/Caddyfile >/dev/null` 检查，再 `systemctl reload caddy`。只影响之后写入的日志。
+
+### 试运行（2026-12-28）
+
+独立副本：共享服务器、本机各一个实例，中间是本地 Caddy 2.6.2（https、网站登录），模型服务是本地模拟的。
+
+| 项目 | 结果 |
+| --- | --- |
+| 本机生成视频，参考图、视频、音频各一个：模拟的模型服务取到的内容与原文件哈希一致；再生成一次不重复上传 | 通过 |
+| 100 MB 视频经本机上传再下载，哈希一致 | 通过，本机内存峰值 974 MB |
+| 同时 8 个 100 MB 上传加 1 个慢速上传：7 个成功，1 个提示稍后再试 | 通过，服务器内存峰值 330 MB（空闲约 240 MB） |
+| 6 个限速下载同时进行 | 通过，服务器内存只多约 20 MB |
+| 98 MB 以 280 KB/s 上传（342 秒） | 通过；放宽时限前在 318 秒被切断 |
+| 上传中每次停 25 秒；中途断开；卡住不动 | 分别成功、临时文件立即删除、60 秒后 408 |
+| 上传中强行结束 server 再启动 | 中断的临时文件和停机期间到期的文件已删，其余链接可用 |
+| 运行中到期 | 到时间即 404，下一轮清理删除文件 |
+| server 停机时本机生成 | 提示共享服务器暂时不可用，没有向模型服务提交 |
+| 两份 Caddy 日志与两份 server 日志里查共享密码、请求头、链接 | 均为 0 处 |
 
 ## 停止共享与重新加入
 
