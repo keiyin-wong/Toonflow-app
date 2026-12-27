@@ -15,7 +15,7 @@ import { languageRequest, setLocaleFallback, translateError, translateMessage } 
 import { detectLocale, normalizeLocale } from "@toonflow/i18n";
 
 // 上游内置供应商已改为在线渠道；本分支保留本地 CLI 供应商的自动安装。
-const autoInstallProviders = ["apiyi.ts", "dreamina.ts", "gptSovits.ts", "higgsfield.ts", "kieAi.ts", "wavespeed.ts", "zzai.ts"];
+const autoInstallProviders = ["apiyi.ts", "beatapi.ts", "dreamina.ts", "gptSovits.ts", "higgsfield.ts", "kieAi.ts", "wavespeed.ts", "zzai.ts"];
 
 export async function createApp({
   webRoot,
@@ -107,7 +107,8 @@ export async function createApp({
 
   if (getRuntimePlatform().development) {
     await buildRoute();
-    app.use(logger("dev"));
+    // 临时公网素材的地址本身就是凭据，不进请求日志。
+    app.use(logger("dev", { skip: request => /^\/api\/share\/media\//i.test((request as Request).originalUrl) }));
   }
   app.use(cors());
   app.use(languageRequest);
