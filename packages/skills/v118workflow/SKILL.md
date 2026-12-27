@@ -2,7 +2,7 @@
 name: v118workflow
 description: 融合 Toonflow v1.1.8 的编剧方法、12 类叙事技法、11 种美术风格及资产、分镜、图像和视频提示词知识，将小说或剧本逐阶段制作并确认。统一维护剧本画布、资产画布和每集制作画布，用户要求时可做 Blender 白模预演；用于旧版流程复现、分集制作或续作，讨论或编辑技能本身时不启动制作。
 metadata:
-  version: "1.5.4"
+  version: "1.5.6"
   displayName: v1.1.8 分集制作流程
   author: Toonflow
   github: https://github.com/HBAI-Ltd/Toonflow-app
@@ -55,10 +55,10 @@ metadata:
 | 3 | [改编策略](references/adaptationStrategy.md) | 剧本画布：改编原则与边界；确认取舍 |
 | 4 | [逐集剧本](references/episodeScript.md) | 剧本画布：本集完整剧本；默认一集一确认，再决定续写哪集 |
 | 5 | [基础资产提取](references/baseAssets.md) | 资产画布：角色/场景/道具及出场集；确认复用、新建与视觉设定 |
-| 6 | [资产图片制作](references/generateAssets.md) | 资产画布：先确认生成方案，再确认采用图片；先确认对应造型的正面半身照锁定脸和发型，再以该图和造型设定生成一张角色卡。方案中让用户选 B 单脸三格（默认）、A 标准四格或 C 半身三视图（正面、斜侧、背面胸像） |
+| 6 | [资产图片制作](references/generateAssets.md) | 资产画布：有角色时先[问用户选哪种角色卡版式](references/generateAssets.md#角色卡版式选择)（每批问一次，已指定则不问），再确认生成方案，最后确认采用图片；先确认对应造型的正面半身照锁定脸和发型，再以该图和造型设定生成一张所选版式的角色卡 |
 | 7 | [导演规划](references/directorPlan.md) | 当前集画布：分场、台词统计、情绪、过渡与注意事项 |
 | 8 | [衍生资产分析](references/deriveAssets.md) | 资产画布：本集衍生清单与父资产；确认全部、部分、调整或跳过 |
-| 9 | [资产图片制作](references/generateAssets.md) | 资产画布：已选衍生图片；换装先用父图生成新造型正面半身照锁脸，确认后再用半身照与造型设定制卡，版式同阶段 6 供用户选择；无衍生需求时明确记录跳过 |
+| 9 | [资产图片制作](references/generateAssets.md) | 资产画布：已选衍生图片；换装先用父图生成新造型正面半身照锁脸，确认后再用半身照与造型设定制卡，制作前同阶段 6 先问版式；无衍生需求时明确记录跳过 |
 | 10 | [分镜表](references/storyboardTable.md) | 当前集画布：场→片段→镜头、真实资产映射及检查结果 |
 | 11 | [分镜面板落点](references/storyboardPanel.md) | 当前集画布：按实际模式建立文本、参考、图像/视频节点；确认数量、时长与连线 |
 | 12 | [分镜图片](references/storyboardImages.md) | 当前集画布：首帧模式的分镜图；纯文本多参模式可跳过，须记录原因 |
@@ -76,7 +76,7 @@ metadata:
 | 基础/衍生资产设计与提示词 | [资产设计](references/knowledge/assetDesign.md) + [美术风格](references/knowledge/visualStyles.md) 中所选风格 | 资产画布：角色识别锚点、场景空间与色光、道具结构、变体差异、可执行提示词和采用版本 |
 | 导演规划与分镜 | [镜头设计](references/knowledge/shotCraft.md) + 本项目叙事类型；涉及视觉表达时读取所选美术风格 | 本集画布：镜头意图、信息可见范围、站位视轴、节奏和连续性，落入导演规划及具体镜头 |
 | 分镜图提示词与验收 | [图像提示词](references/knowledge/imagePromptCraft.md) + 所选美术风格 | 本集画布：首帧状态、景别/朝向、实际参考映射、适配模型的提示词与检查结果 |
-| 视频提示词与验收 | [视频提示词](references/knowledge/videoPromptCraft.md) + 所选美术风格的视频表现方法；选用 MiniMax H3 时另完整读取所选官方指南 [h3PromptBase](references/knowledge/h3PromptBase.md) 或 [h3PromptReference](references/knowledge/h3PromptReference.md)（2026-11-17 加入，非 v1.1.8 原有）；选用 HappyWan 时另完整读取 [happywanPe](references/knowledge/happywanPe.md)（官方 Skill 原文，2026-12-15 加入）；选用 Meta Muse Video 2 时另完整读取 [Muse Video 2 英文指南](references/knowledge/museVideo2.md)，执行指令用英文，台词与画内文字保留原文 | 本集画布：按所选模式编写的时序/动作/声音、真实参考绑定、动态连续性与逐段验收 |
+| 视频提示词与验收 | [视频提示词](references/knowledge/videoPromptCraft.md) + 所选美术风格的视频表现方法；选用 MiniMax H3 时另完整读取所选官方指南 [h3PromptBase](references/knowledge/h3PromptBase.md) 或 [h3PromptReference](references/knowledge/h3PromptReference.md)（2026-11-17 加入，非 v1.1.8 原有）；选用 HappyWan 时另完整读取 [happywanPe](references/knowledge/happywanPe.md)（官方 Skill 原文，2026-12-15 加入）；选用 Meta Muse Video 2 时另完整读取 [Muse Video 2 指南](references/knowledge/museVideo2.md)，执行指令用中文，台词与画内文字保留原文 | 本集画布：按所选模式编写的时序/动作/声音、真实参考绑定、动态连续性与逐段验收 |
 | 写实人物肤质（2026-11-16 加入） | [FOYEGE 皮肤活人感](references/knowledge/foyegeSkinRealism.md)；只在写实风格时读，写实人物的锁脸照、角色卡和换装必读 | 资产 / 分镜图 / 视频提示词中的肤质与受光；服从上方各行知识与所选美术风格 |
 | 人物表演与对白（默认优先参考） | [FOYEGE 对白暗流编排](references/knowledge/foyegeDialogueFlow.md)；涉及人物表演/对白时读取，非对白肢体表演取适用原则，纯环境不硬套 | 剧本阶段可提案确认；把源剧情或已确认设计中的目标/原因 → 触发 → 可见动作/声音 → 对方反应/状态变化，简短自然地落入七列分镜表及最终视频提示词（H3 写进 `integrated_multimodal_description` / `detailed_description` 对应镜头），不只内部分析、不新开字段；不编隐藏动机，不强加结巴、抢话、沉默或微动作 |
 

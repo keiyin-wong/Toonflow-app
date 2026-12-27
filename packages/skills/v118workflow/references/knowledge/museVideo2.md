@@ -1,206 +1,306 @@
-# Muse Video 2: directing a shot, a scene, or a continuation
+# Muse Video 2：单镜、多镜与续拍的提示词写法
 
-Use this guide only for Meta Muse Video 2. It adapts [Meta's prompting guide](https://dev.meta.ai/docs/skills/muse-video-2-guide) to v118. The examples are original. They illustrate choices, not required API syntax. The English writing convention, the approval gates and the 15-second ceiling are **v118 rules**, not Meta requirements.
+仅用于 Meta Muse Video 2。内容据 [Meta 提示词指南](https://dev.meta.ai/docs/skills/muse-video-2-guide)、[生成说明](https://dev.meta.ai/docs/muse-video) 与 [API 规格](https://dev.meta.ai/docs/api-reference/videos/schemas) 改写，2026-12-27 重新核对；第三方经验另列在第 11 节并注明有没有实测。示例为本流程自拟，未逐条实测。标「v118」的是本流程规则，不是 Meta 要求。
 
-**Write all execution directions in English**, including camera, action, sound, delivery and transitions. Preserve each approved spoken line, OS/VO line and visible inscription verbatim in its original language and script. Do not translate, romanize, localize or repeat it. If a Chinese review translation is requested, keep it outside the execution prompt and disconnected from the generation node.
+**语言（v118）**：执行提示词用中文写，包括画面、动作、运镜、声音和转场。台词、OS/VO 和画内文字逐字保留已确认的原文，原文夹英文或马来文就照写，不翻译、不注音、不重复。Meta 没有规定提示词语言，也没有说明中文或口音的效果，官方示例都是英文；首次使用先试一条，动作或运镜执行不准时，再与用户商量用英文版对比。以下两类保持原样：
 
-Follow the [shared constraints](videoPromptCraft.md), the approved visual style and [performance guidance](foyegeDialogueFlow.md). Keep the [video preparation, generation and acceptance gates](../videoProduction.md) separate. A prompt request is not permission to generate, retry, edit a source file or create a new asset.
+- 引用标记：宿主 `{{ref N}}` 或原生 `@Image1`。
+- 保留原声的固定句（第 4 节），官方给的是英文原句，照抄。
 
-## 1. Choose the job and verify the inputs
+同时遵守[共用约束](videoPromptCraft.md)、已确认的视觉风格和[表演指引](foyegeDialogueFlow.md)。[准备、生成、验收](../videoProduction.md)是三个独立停点：用户只要提示词时，不生成、不重试、不改源文件、不新建资产。
 
-Ask what the reference is supposed to control. The same clip can be the footage to change, a movement to borrow, or the history of a new shot. These are different jobs.
+## 1. 先定任务，再核对输入
 
-| Desired result | Use | Tell the model |
+先问清参考素材要控制什么。同一段视频可以是要修改的原片、要借用的动作，或新镜头的前一段，写法各不相同。
+
+| 想要的结果 | 用什么 | 提示词重点 |
 |---|---|---|
-| A new scene without media | Text only, section 2 | What is visible at the start, what changes, where the camera ends |
-| A recurring actor, location, object or keyframe | Image references, section 3 | Which property each image owns and when it applies |
-| A speaker or an existing recording | Audio references, section 4 | Whether to borrow a voice or retain the recording itself |
-| The same footage with a change | Video edit, section 5 | What to replace and what must survive the edit |
-| A new performance following another clip | Motion reference, section 6 | Which movements, framing or timing to borrow |
-| A finished shot from a blockout | Previs reference, section 7 | Which proxies map to which actors and set pieces |
-| New footage after the last frame | Dedicated `previous_video`, section 8 | Only what happens next |
-| Several connected units or a repair | Plan the joins, sections 9–10 | One executable prompt per approved unit |
+| 没有素材的新画面 | 纯文字，第 2 节 | 开场看到什么、发生什么变化、镜头停在哪里 |
+| 固定的角色、场景、道具或关键帧 | 图片参考，第 3 节 | 每张图负责什么、何时起作用 |
+| 指定声音或已有录音 | 音频参考，第 4 节 | 是借音色，还是原样保留录音 |
+| 在原片上改一处 | 视频编辑，第 5 节 | 改什么 |
+| 让新角色做另一段视频的动作 | 动作参考，第 6 节 | 谁的外观、谁的动作 |
+| 把白模变成成片 | 白模参考，第 7 节 | 每个人形或几何体对应谁 |
+| 接着上一段往下拍 | 专用的 `previous_video`，第 8 节 | 只写接下来发生的事 |
+| 多段连接或修结尾 | 第 9–10 节 | 每个已确认单元一份提示词 |
 
-### Keep host references separate from Meta tags
+### 引用标记
 
-In Toonflow, read back the [actual ordered input list](../canvasOperations.md). Use `{{ref N}}` across media types. In a **direct Meta prompt** use case-sensitive, one-based tags in attachment order **within each type**. Never paste both forms into one prompt. The following example assumes these exact attachments; no number is permanent.
+Toonflow 里一律写 `{{ref N}}`，编号取自回读到的[实际输入顺序](../canvasOperations.md)，各媒体类型共用一套编号。直接调用 Meta 接口才写原生标记：区分大小写，图片、视频、音频各自从 1 数起，按附加顺序编号；引用不存在的素材会报错。两种写法不混用。
 
-| Host input | Native tag | Role in this example |
+连线建议按**图片 → 视频 → 音频**排，方便核对。ZZAI 适配已能按画布实际顺序换算编号，交错连接也可以；节点以外直接发起的生成没有顺序信息，仍按这个类型顺序计数。
+
+| 宿主输入 | 原生标记 | 本文多参示例中的用途 |
 |---|---|---|
-| `{{ref 1}}` | `@Image1` | Mei's character sheet |
-| `{{ref 2}}` | `@Audio1` | Mei's speaking voice, not the words to repeat |
-| `{{ref 3}}` | `@Image2` | Shop layout and lighting |
-| `{{ref 4}}` | `@Video1` | Camera path only |
-| `{{ref 5}}` | `@Image3` | Jun's character sheet |
-| `{{ref 6}}` | `@Audio2` | Jun's speaking voice |
+| `{{ref 1}}` | `@Image1` | 林美的角色卡 |
+| `{{ref 2}}` | `@Image2` | 阿俊的角色卡 |
+| `{{ref 3}}` | `@Image3` | 店铺布局与灯光 |
+| `{{ref 4}}` | `@Video1` | 只参考运镜 |
+| `{{ref 5}}` | `@Audio1` | 林美的音色，不是要重复的台词 |
+| `{{ref 6}}` | `@Audio2` | 阿俊的音色 |
 
-Verify that the adapter actually sends each attachment and resolves the tags. Recheck after any reorder. A filename, an unready input or a text node containing a URL is not a media binding. If a capability or mapping is uncertain, deliver a draft with the unresolved dependency in the review notes. Do not silently drop inputs or substitute a different mode. Examples below use **local** input lists unless they refer to this table.
+每次调整连线后重新核对。文件名、未就绪的输入、写着网址的文字节点都不算素材。映射或能力无法确认时，交付草稿并在审阅说明里写明待确认项，不悄悄删输入或换模式。除第 2 节的多参示例外，其他示例各用自己的编号。
 
-### Preflight: limits are not creative targets
+### Toonflow 当前接入：ZZAI
 
-Check the live provider first. The [Meta API schema](https://dev.meta.ai/docs/api-reference/videos/schemas) and [generation documentation](https://dev.meta.ai/docs/muse-video) describe the native endpoint, not every reseller or node.
+以下据 [ZZAI 文档](https://www.zzai.app/docs/muse-video.html)与适配代码（`zhenzhen-video-muse2`，2026-12-27），使用前按实时节点配置复核：
 
-- Native duration: 4–30 whole seconds. For v118 use the intersection of the actual mode, the native range and the **15-second unit limit**. Around 10 seconds is a useful planning target, not a reason to alter an approved cut. Return incompatible durations or crowded dialogue to planning.
-- Native references: up to 20 images (fewer may fit at longer durations), five ordinary videos and five audio clips. The combined input video budget is 30 seconds including `previous_video`; that separate input does not consume an ordinary video slot. Audio has a separate 128 MiB combined limit. Check current allowances before submission.
-- Native video inputs: MP4/MOV, at least four seconds each, exactly 24 fps, rotation baked into pixels. Check supported dimensions: 1280×720, 720×1280, 960×720, 720×960, 720×720 or 1680×720. A continuation source must match the requested output dimensions. A camera preview that plays locally is not necessarily a valid input.
-- When preparing an authorized derivative, preserve the original. Apply orientation before resizing, keep audio in sync and resize once. Crop only where no important action or text is lost. Pad full-body motion footage instead of clipping hands or feet.
+- 最多 20 张图、**1 段视频、1 段音频**，少于官方上限。参考图原始大小合计不超过 11 MiB，4K 角色卡容易超出，先压缩副本。
+- 两人对话无法同时附两份音色。改为一人附样本、另一人用文字描述，或按已确认的切点分开生成，先让用户选择。
+- 节点的“视频用途”决定怎样使用输入视频：
 
-## 2. Direct a scene in time
-
-Start with the approved scene, not a list of quality adjectives. Locate the subject relative to a stable landmark. Describe a visible trigger, a response and a state the next shot can inherit. Keep a useful user description close to its original meaning. Translate direction, not dialogue. Remove explanations the viewer cannot see or hear.
-
-**One continuous take:** specify the opening composition, one motivating movement and its stopping point. Use “one continuous shot, no cuts” when uninterrupted motion matters. A focus change, a pan and a cut are different instructions. Do not ask for a reverse angle mid-take without a physical camera path.
-
-**Example — text only, six seconds**
-
-~~~text
-S03 | 0–6 s | One continuous shot, no cuts. From inside a parked bus, hold a close view of rain on the side window. Track slowly right with a sliding bead of water. As the bead leaves the frame, shift focus through the glass to the bus stop sign. Settle with the lettering "中央车站" sharp and centered. Rain taps the window over a steady engine idle. No speech, no music.
-~~~
-
-**Multiple shots:** declare shared conditions once. Give every approved shot its own ID, interval, framing, action and exit state. At each real cut, name the transition and the new view. A timestamp alone does not make a cut. Put the spoken beat next to the action it affects. Do not append a second transcript.
-
-**Example — ten seconds, using all six inputs in section 1**
-
-~~~text
-Mei from {{ref 1}} stands behind the counter on screen left. Jun from {{ref 5}} faces her from the customer side on screen right. Use {{ref 3}} for the shop layout and fluorescent light. Match only the opening camera move from {{ref 4}}.
-
-S07 | 0–5 s | Eye-level medium two-shot. Push in as Mei counts the notes. Jun rubs the edge of a receipt between his fingers. Mei stops on the last note and looks up at him before turning her head.
-1.5–4.5 s: Mei speaks Malaysian Mandarin in the voice from {{ref 2}}: "你做么没有跟我讲？"
-Before she finishes, Jun's fingers stop moving. His lips stay closed.
-
-S08 | 5–10 s | Hard cut to a close-up of Jun on the same side of the axis, looking screen left. The receipt is still in his hand. His eyes drop to it, then return to Mei.
-6–9 s: Jun replies in Malaysian Mandarin in the voice from {{ref 6}}: "我以为你知道了。"
-Hold on Jun as the paper slowly straightens between his fingers.
-
-The ceiling fan hums across the cut. A faint paper rustle as the receipt straightens. No music or dialogue subtitles.
-~~~
-
-Timestamps guide rhythm, not frame accuracy. Check the speaking time, reaction time and last hold against the actual unit. If an exact frame is critical, identify it for controlled animation or editing rather than promising it in a prompt.
-
-## 3. Give each image a job
-
-| Reference | Specify | Watch for |
+| 视频用途 | 什么时候选 | 可以同时连接 |
 |---|---|---|
-| Character sheet | Name, face, body proportions, wardrobe and relevant angles | A sheet is one identity, not several people or a split-screen layout |
-| Prop or product | Shape, scale, material, distinctive marks and the face visible at each turn | A front view cannot establish an unseen engraving on the back |
-| Set | Fixed landmarks, entrances, light direction and relative positions | Do not inherit incidental people or an unintended camera angle |
-| Style | The desired palette, surface treatment or lighting only | Keep subject identity and composition with their own references |
-| Shot image | Opening composition, a waypoint or an ending state | First in upload order does not mean first frame |
+| 自动 | 只连 1 段视频时当作续拍，其余按参考 | — |
+| 参考 | 改片、借用动作、白模；**只连一段原片改风格时必须选它** | 图片、音频 |
+| 续拍 | 接着上一段往下拍 | 不能连图片或音频，角色外观只能靠上一段和文字 |
 
-Prefer a small, coherent set. Meta suggests keeping detailed subjects to roughly ten or fewer when fidelity matters; this is not the upload limit. Use views that explain what the camera will reveal. If a keyframe contradicts the approved face or costume, flag the image for correction. More text rarely resolves contradictory pictures.
+- 只连一张图片并用单图模式时，图片就是首帧；多参模式不固定首帧。
+- 参考和续拍 4–30 秒。节点里更长的秒数只对纯文字有效，超过 30 秒由平台分段拼接。
+- `{{ref N}}` 发出去是 `@Image1`、`@Video1`、`@Audio1`。ZZAI 文档没有写明引用语法，这里采用 Meta 原生写法，以试片为准。
+- ZZAI 文档只写明参考与续拍，没有单独的改片模式，也没有承诺保留原声，这两项都先试一条。
 
-**Character cards.** Treat all panels of the standard card as views of one person. For the v118 single-face three-panel card, use one tag and say: `The left panel of {{ref 1}} defines Mei's face, the center defines her build and front clothing, and the right defines her hair and clothing from behind. Show one complete person in the scene.` Do not turn the cropped center panel into an anatomical instruction.
+### 官方规格
 
-**Keyframes.** In native syntax, `Open on @Image1` assigns an opening, not a permanent pose. For one approved first-frame shot, describe the first change after that image. For multiple anchors, say how the subject travels between them. For a storyboard, map each new opening to its own cut and give the final shot a separate ending. Do not invent missing frames or treat a reference as a guaranteed pixel lock.
+- 时长：4–30 秒整数，默认 10 秒。约 10 秒最稳，到约 20 秒仍可用。v118 单元上限为 15 秒，取实际模式、官方范围和 15 秒三者的交集；时长不合或台词太挤时退回分镜确认。
+- 输出：只有 720p，24 fps，带声音。比例为 16:9、9:16、4:3、3:4、1:1、21:9。
+- 参考：最多 20 张图（时长越长可用越少）、5 段视频、5 段音频。全部输入视频合计不超过 30 秒，`previous_video` 计入这 30 秒，但不占 5 段名额。音频合计不超过 128 MiB，支持 MP3、WAV、OGG、FLAC、M4A，优先 WAV。
+- 输入视频：MP4 或 MOV，每段至少 4 秒，正好 24 fps，不带旋转标记。尺寸须为 1280×720、720×1280、960×720、720×960、720×720 或 1680×720 之一；续拍源的尺寸须与输出一致。
+- 经用户同意才制作转码副本，原件保留。先转正方向再缩放，一次编码到最终尺寸，音画保持同步。裁切不能切掉重要动作或文字；全身动作素材用补边，不裁手脚。
 
-**Example — first, intermediate and final images in that order**
+## 2. 按时间写画面
 
-~~~text
-S12 | 0–8 s | Open on {{ref 1}}. In one continuous overhead shot, the left hand turns the tin clockwise on the table. Near 4 s, pass through the side view in {{ref 2}}, with the seam facing the camera. Ease into the composition of {{ref 3}} by 7 s and hold it. The lid reads "春茶" above "250 g", centered on two lines. Only the soft scrape of metal against wood. No speech or music.
-~~~
+从已确认的场景写起，不堆画质形容词。交代：谁、在哪里（相对固定地标）、什么触发了变化、怎样反应、停在什么状态、镜头怎么动。用户原有的描述尽量保留原意。
 
-Quote essential lettering even when it appears in an image. Specify the surface, line breaks, order and readable hold. Distinguish printed text from subtitles; never suppress a required sign with a blanket ban on text. Check spelling and numbers on actual frames.
+- **只写看得见、听得到的内容。** 制作备注（如“之后加片名”“此处有旁白”）可能被画进画面，留在审阅说明里。
+- **多用正面描述。** 写“穿蓝色西装”，不写“不要穿手术服”。
+- **没有台词也可能自己开口。** 不要人声就写“无人说话”；不要配乐写“无音乐”，但官方说明偶尔仍会出现，必须无音乐时后期处理。
+- **手持道具要点名。** 每镜开头写清道具在谁手里、现在是什么状态。
 
-## 4. Direct speech, accent and sound
+**一镜到底**：写开场构图、一个有动机的运镜和停点，并写明“一个连续镜头，不切镜”。20 秒以上更容易冒出跳切。移焦、摇镜和切镜是三件事；一镜之内不要求反打，除非写出镜头实际走过去的路径。
 
-Decide whether the input is a **voice example** or a **finished recording**. The former supplies who speaks new words; the latter already contains the performance. Do not issue both instructions for the same line.
-
-### New dialogue, with or without a voice sample
-
-- For each utterance, put the time, speaker, language, optional voice reference and exact quoted line together. Use the approved character name consistently. Keep an intentional repeat only where the script calls for a second utterance.
-- With a voice sample, prefer an authorized, clean 10–12 second recording of one speaker without overlapping speech or background music. Reattach the same sample across clips. Avoid competing descriptions of pitch, age or vocal texture. Direct the beat through timing, gaze and breath instead.
-- Without a sample, state the approved language, regional variety and delivery in plain English. Do not imply a voice is locked. A location or a character's appearance does not establish an accent.
-- For two speakers, assign separate samples by name. Make the listening action visible. A reaction shot changes whose face is seen, not whose voice is heard. For OS, identify the off-screen source; for VO, identify the narrator and keep visible mouths independent of the narration.
-
-**Malaysian Mandarin — v118 examples, not a guaranteed accent control.** Use only when requested for this speaker. Choose one alternative for a given utterance, never both. Do not add particles, rewrite vocabulary or introduce code-switching to manufacture an accent.
+**示例：纯文字，6 秒**
 
 ~~~text
-Without a sample: 1–4 s: Mei glances up from the receipt and asks in conversational Malaysian Mandarin with a natural Malaysian Chinese accent, "你等下有空吗？"
-With a sample: 1–4 s: Mei glances up from the receipt and asks in Malaysian Mandarin using the voice from {{ref 1}}: "你等下有空吗？"
+镜头3｜0–6 秒｜一个连续镜头，不切镜。停着的巴士车厢内，近景对着侧窗上的雨水。镜头跟着一颗下滑的水珠缓慢右移，水珠滑出画面时，焦点穿过玻璃移到外面的站牌。最后停稳，站牌居中清晰，牌上文字正好是“中央车站”。雨点敲着车窗，引擎低声怠速。无人说话，无音乐。
 ~~~
 
-If the approved line already mixes languages, retain the exact switches: `Jun speaks Malaysian Mandarin, switching naturally to English for the words already in the line: "你 meeting 完了再 call 我。"` Verify the pronunciation with a suitable listener. A matching regional sample is more useful than piling on accent labels.
+**多镜头**：共同条件只写一次。每镜写原镜号、时间段、景别构图、动作和结束状态。真正切镜处写“硬切到……”和新画面，只写时间码不等于切镜。台词放在它影响的动作旁边，全文只出现一次，末尾不再附台词表。
 
-**Off-screen example:** `2–5 s: Jun, off screen behind the door, says in Mandarin, "等我一下。" Stay on Mei. Her fingers pause on the latch; her mouth stays closed.`
-
-### Preserve an existing recording
-
-For an authorized recording supplied by the user, align the visible action and speaker intervals to the recording. If the current mode supports soundtrack preservation, put the instruction on its own final line, for example `Keep the audio from {{ref 1}} unchanged.` The reference may be the original video or a separate recording; identify which. Do not request soundtrack copying with `previous_video`. Do not assume the returned audio is bit-identical. If exact fidelity is required, retain the source for a separately approved post-production sync.
-
-### Sound design
-
-State what starts, stops or bridges a cut. Name the source and distance of a key effect. Default to approved dialogue, room tone and action sounds, with no added music. “No speech” still permits room tone; “no dialogue subtitles” does not mute speech. Do not request silence when the scene depends on a sound cue.
-
-## 5. Edit existing footage rather than extending it
-
-Use an ordinary video reference, not `previous_video`. Describe the change first, then protect only the elements that matter. Overconstraining every pixel can suppress the edit. Match the source interval and duration when the goal is a like-for-like replacement.
-
-- **Restyle:** `Restyle {{ref 1}} as a dry-brush ink drawing, not a continuation. Keep the original walk and camera timing. Let the paper texture show in the shadows.`
-- **Replace one subject:** `In {{ref 1}}, replace only the person behind the counter with Mei from {{ref 2}}. Keep the handoff timing and the customer's position. The receipt passes between their fingers at the same moment.` Check occlusion, shadows, reflections and hands.
-- **Remove an overlay:** identify the subtitle band and the underlying surface. Preserve required signs and logos. Avoid pre-blurring the source. For a difficult visual change, propose an approved edited still as the target look before rerunning the full clip.
-
-Specify whether source audio is retained or replaced. Do not ask for a new line and unchanged source speech at the same time.
-
-## 6. Transfer motion without importing the performer
-
-Use short directions. Assign identity to the image and movement to the clip. Say whether the reference also controls camera movement, framing or just body mechanics. Keep feet, hands, contact points and the relevant partner visible. Preserve lead-in and recovery when they carry the weight shift.
+**示例：10 秒，使用第 1 节的六个输入（须接入支持两段音频）**
 
 ~~~text
-S16 | 0–6 s | Mei from {{ref 1}} follows the footwork and timing of the performer in {{ref 2}}. Keep Mei's own clothes. Hold a fixed full-body view, including both feet through the turn. She ends in profile facing screen right. Footfalls on wood, no speech or music.
+{{ref 1}} 中的林美站在柜台内，画面左侧。{{ref 2}} 中的阿俊站在顾客一侧，画面右侧，面向她。店铺布局和日光灯光线取自 {{ref 3}}。只有镜头7的运镜参考 {{ref 4}}。
+
+镜头7｜0–5 秒｜平视双人中景，镜头缓慢推近。林美数着钞票，阿俊的手指来回搓着收据边。数到最后一张，她的手停住，先抬眼看他，再转过头。
+1.5–4.5 秒：林美用 {{ref 5}} 的声音，以马来西亚华语说：“你做么没有跟我讲？”
+她还没说完，阿俊的手指就停住了，他闭着嘴听。
+
+镜头8｜5–10 秒｜硬切到阿俊的近景，机位在轴线同一侧，他面朝画面左方，收据还在手里。他垂眼看一下收据，又看回她。
+6–9 秒：阿俊用 {{ref 6}} 的声音，以马来西亚华语回答：“我以为你知道了。”
+镜头停在他身上，他手指慢慢把收据抚平。
+
+吊扇的嗡嗡声贯穿两镜，抚平收据时有轻微纸声。无音乐，无对白字幕。
 ~~~
 
-Check direction, planted feet, hand contact and recovery separately from face fidelity. If motion drifts, isolate the difficult beat for review before adding prose. Several takes may help, but each costs another generation. Never start a batch without approval.
+时间码只引导节奏，不能精确到帧。逐单元核对说话时间、反应时间和最后停留；必须卡准某一帧时，标为动画或剪辑处理，不在提示词里保证。
 
-## 7. Translate Blender previs into a finished shot
+镜头编号沿用已确认原镜号，官方写法是 `Shot 2` 这种形式，中文写“镜头2”。片段号、节点 ID 和审核意见不进提示词。
 
-Only use [Blender previs](../blenderPrevis.md) when requested and approved. Choose the clean export without labels or subtitles. An empty set can guide a camera; color-coded proxies convey blocking and timing. A simple proxy cannot specify finger placement or fine joint motion. Describe missing performance from the storyboard, not from imagined rig data.
+## 3. 每张图只管一件事
 
-1. Match every visible proxy to its approved character or object. Specify facing if the proxy is rotationally symmetric. Use images for finished appearance, never the blockout's materials.
-2. Name the dimensions of motion to follow: camera path, actor positions, crossings, cuts and timing. Do not narrate a conflicting second camera move. Describe dialogue and sound separately because the v118 blockout is silent.
-3. Match the approved duration to a supported whole-second setting. Meta's planning guidance favors roughly ten seconds or less per previs segment and about three seconds or more per shot. Fast cuts may vanish. Flag conflicts rather than silently retiming or splitting an approved unit.
-
-~~~text
-S20–S21 | Follow {{ref 1}} for the camera path, blocking and cut timing. The blue proxy is Mei from {{ref 2}}, facing the entrance. The amber proxy is Jun from {{ref 3}}, facing Mei. The long gray block is the counter in {{ref 4}}. Render the finished shop and people, not the proxy shapes or colors.
-S20 | 0–4 s | Track Mei on the staff side of the counter. Jun stays on the customer side.
-S21 | 4–8 s | Cut with the reference to Jun's view of Mei. She stops at the register and meets his gaze. Her footsteps stop; the fan continues. No speech or music.
-~~~
-
-## 8. Extend a clip through `previous_video`
-
-Use the actual accepted predecessor, not a filename or a convenient last image. Send the whole clip when possible. If the input budget requires trimming, propose trimming from the beginning of a copy, preserving the end. Keep the same dimensions, reattach recurring identity and voice references, and refer to the source as **the previous video**, never as `@Video1`. Do not also attach its last frame for a seamless join.
-
-- **Continuous action:** `Continue seamlessly from the previous video. S22 | 0–5 s | The half-open door keeps moving at the same speed. Follow Mei through the gap. The fan grows quieter behind her as the camera enters the corridor.`
-- **Intentional cut:** `Hard cut to the corridor outside the shop. S23 | 0–5 s | From the opposite end of the corridor, hold as the same door opens toward camera. The fan becomes audible through the widening gap.`
-
-Use one opening, not both. The returned clip contains only new footage. Count only the new duration. Review the join with the preceding tail for movement, room tone, exposure and repeated dialogue. A last-frame start without `previous_video` is a different, weaker continuity strategy; label it and obtain approval before switching.
-
-## 9. Plan a sequence or repair an ending
-
-Keep a small continuity record outside the prompt: approved unit and shot IDs, attached versions, screen direction, last pose, prop ownership, lighting, last spoken word, sound crossing the cut and next opening. Carry forward only what matters visually or audibly.
-
-- **Connected scene:** extend when continuous motion or sound matters. For independent angles, reuse the character, location and voice references and specify the new view. Avoid needless chains of extensions; compare later clips to the approved originals for color and voice drift.
-- **Fast storyboard:** pair each original shot ID with its opening image, explicit cut, one readable action and exit state. Describe the last hold separately. Do not treat quick image-led cuts and slow blockout-guided shots as interchangeable.
-- **Bad ending, good opening:** identify the last clean beat, preserve the accepted prefix and propose a new tail. Example: for a 12-second unit with a clean cut at 7 seconds, use the first 7 seconds as context and request 5 new seconds, not 12. Verify both input and output minimums. Keep the original candidate and compare the joined repair before adoption.
-
-## 10. Diagnose the result before changing the prompt
-
-| Symptom | Check first | Smallest useful correction |
+| 参考 | 写清楚 | 注意 |
 |---|---|---|
-| Two copies of one actor | Sheet interpreted as a layout | Bind the panels to one name and describe one complete person |
-| Wrong face or outfit after a cut | Keyframe conflicts with the character sheet | Correct the conflicting reference; reuse the approved identity |
-| Unwanted cut or missing shot | Competing camera instructions or too little time | Specify continuous motion or name the cut and incoming framing; flag timing conflicts |
-| Speaker swap or repeated words | Duplicate dialogue, wrong tag or appended text node | Bind time, speaker, sample and line once; disconnect review text before submission |
-| Right voice, wrong accent | Sample variety and pronunciation | Verify the spoken language and sample; keep the approved words intact |
-| Listener mouths the VO | Audio source ambiguous on a reaction shot | Identify the off-screen speaker and the listener's visible action |
-| Prop jumps hands or resets | Previous exit and next opening disagree | State the hand, orientation and current state on both sides of the cut |
-| Unreadable sign | Missing copy, short hold or fast camera | Quote the inscription, place it on a surface and allow a readable hold |
-| Blockout colors leak into the scene | Appearance and motion roles overlap | Assign proxy colors by name and use separate finished references |
-| Edit looks unchanged or adds footage | Too many preservation clauses or wrong input role | Lead with the change and use an ordinary video reference |
-| Continuation repeats the ending | Prompt retells the previous action | Describe only new motion and remove the redundant last-frame image |
-| Unwanted speech or score | Negative instruction contradicts sound cues | Name the required ambience and exclude only the unwanted sound |
+| 角色卡 | 名字、脸、身形、服装 | 一张卡是一个人，不是几个人或分屏 |
+| 道具、产品 | 形状、大小、材质、标记，转动时露出哪一面 | 正面图无法说明背面的刻字 |
+| 场景 | 固定地标、出入口、光线方向、相对位置 | 写明“整场戏发生在这里”，否则场景图可能变成墙上的海报或屏幕 |
+| 风格 | 只取色彩、质感或光线 | 人物和构图仍由各自参考负责 |
+| 分镜图 | 开场、中途或结尾构图 | 排在第一位不等于首帧 |
 
-**Before submission:** compare the final resolved prompt, media order, shot IDs, timing, approved dialogue and node settings to the plan. No example placeholders, duplicate translations, review notes or invented attachments. Return to the preparation gate.
+首次出现写“{{ref 1}} 中的林美”，之后只用名字。参考多时可在末尾加一段简短的参考清单，每张一句用途，不重复剧情。清晰度重要时，不同主体控制在约 10 个以内。非人角色写明实际大小。参考图互相矛盾时先改图，加长文字通常解决不了。
 
-**After generation:** inspect the actual video and listen separately for voice identity, regional pronunciation, exact words, timing, lip sync and continuity. Record timestamps and evidence. If playback or audio is unavailable, mark those checks pending user review. A successful job is not an accepted take.
+**角色卡**：Meta 建议角色卡包含正面、侧面、背面和脸部特写。按实际接入的 v118 卡型写一句说明，一张卡只用一个编号：
 
-Further examples: [Meta's multi-shot character cookbook](https://dev.meta.ai/docs/cookbook/keep-characters-on-model) and [single-image product workflow](https://dev.meta.ai/docs/cookbook/single-image-product-ad).
+- A 特写全身三视图：`{{ref 1}} 的左侧特写定林美的脸和发型，右侧正面、侧面、背面三个全身定体型、整套服装和各角度外观。四个形象是同一个人，画面里只出现一个林美。` 视角最接近 Meta 的建议。
+- B 单脸三格：`{{ref 1}} 的左格定林美的脸，中格定体型和正面服装，右格定背面发型与服装。三格是同一个头身完整的人，画面里只出现一个林美。` 此卡没有侧面，有重要侧脸镜头时提醒用户，不自行换卡。
+- C 半身三视图：`{{ref 1}} 是林美的正面、斜侧和背面胸像，参考脸、发型和可见上装。三个角度是同一个人，不是转身动作。` 图外的裤子和鞋按已确认设定用文字写。
+
+不把中格的裁切写成人体描述。
+
+**关键帧**：
+
+- 首帧：“画面直接从 {{ref 1}} 开始”，接着写这张图之后的第一个变化。
+- 中间帧：给一个目标时间，并写怎样从上一状态变过来。
+- 尾帧：“最后停在 {{ref 3}} 的构图”，检查结尾有没有多出切镜。
+- 多镜分镜图：逐镜写“镜头2 从 {{ref 2}} 开始”，放在该镜的切镜和构图旁边。
+
+不虚构缺少的帧，也不保证逐像素一致。
+
+**示例：依次为开场、中间、结尾三张图**
+
+~~~text
+镜头12｜0–8 秒｜画面直接从 {{ref 1}} 开始。一个连续的俯拍镜头，机位固定，不切镜。左手在桌面上顺时针转动茶叶罐，约 4 秒时转到 {{ref 2}} 的侧面，接缝朝向镜头；约 7 秒时停在 {{ref 3}} 的构图，保持到结束。罐盖上的文字正好是两行居中：第一行“春茶”，第二行“250 g”。只有金属擦过木桌的轻响。无人说话，无音乐。
+~~~
+
+**画内文字**：即使参考图里有，也要把必须出现的字逐字写进引号，写明在什么表面、第几行、阅读顺序和停留多久，字要够大。招牌、信件与字幕分开写，不用“画面无文字”一刀切。成片逐字检查。
+
+## 4. 台词、口音与声音
+
+先判断音频是**音色样本**还是**完成的录音**。前者决定谁来说新台词，后者本身就是表演。同一句不要两种都写。
+
+### 新台词
+
+- 每句把时间、说话人、语言、音色参考和原文台词写在一起，只写一次：`1–4 秒：林美用 {{ref 2}} 的声音，以马来西亚华语说：“……”`。给了样本却没写台词，模型可能照念样本里的话。
+- 样本用获授权、单人、干净的 10–12 秒录音，太短或太长都会不像。用了样本就不再写“低沉”“清亮”等音色形容词，情绪靠停顿、视线和呼吸来写。
+- 没有样本时，写已确认的语言、地区口音和说话方式，并说明音色不保证前后一致。不从地点或长相推断口音。
+- 两人对话按名字分别绑定音色。声音相近容易混在一起：可以每段只留一人说话，或对调两份样本的顺序并同步改编号。
+- 听的人写看得见的反应，嘴闭着。反应镜头换的是画面里的人，不是说话人。OS 写明声音从哪里来；VO 写明是谁的旁白，画面人物不对口型。
+
+**马来西亚华语（v118 写法，不保证口音）**：只在用户为该角色指定时使用。以下二选一，不为口音加语气词、换词或加英文。
+
+~~~text
+没有样本：1–4 秒：林美从收据上抬起眼，用自然的马来西亚华人口音、日常聊天的语气，以马来西亚华语问：“你等下有空吗？”
+有样本：1–4 秒：林美从收据上抬起眼，用 {{ref 2}} 的声音，以马来西亚华语问：“你等下有空吗？”
+~~~
+
+原台词本来就夹用其他语言时照原样写：`阿俊以马来西亚华语说，英文词照英文发音：“你 meeting 完了再 call 我。”` 发音请熟悉的人听。同地区的样本比堆口音描述更有用。
+
+**画外声示例**：`2–5 秒：阿俊在门外，没有入画，用华语说：“等我一下。”画面停在林美身上，她的手指停在门闩上，嘴闭着。`
+
+### 保留已有录音
+
+只用于用户提供且获授权的录音，并且当前模式支持。提示词**最后单独一行**照抄官方英文句，只换编号：
+
+~~~text
+Keep the audio from {{ref 2}} unchanged.
+~~~
+
+- 来源可以是音频，也可以是带声音的视频，写明是哪一个。
+- 多人对话或口型不准时，在这一行之前按“0.0–2.4 秒：谁说：……”列出时间与原文，帮助对口型。这是对录音内容的标注，不算重复台词。
+- 续拍不支持保留原声，写了会失败。
+- 来源视频里有画外声时，模型可能让画面人物跟着对口型。请用户同意后在副本中静音这一段，提示词写明闭嘴，后期再放回原声。
+- 返回的声音不保证完全一致。要求一致时保留原录音，另行确认后期合成。
+
+### 环境声
+
+写清什么声音开始、停止或跨过切镜，关键音效写来源和远近。默认只有已确认台词、环境声和动作声，无配乐。“无人说话”不影响环境声，“无对白字幕”不影响说话。
+
+## 5. 修改原片
+
+用普通视频参考，不用 `previous_video`。Toonflow 接入限制见第 1 节。直接说要改什么；不要堆“百分之百保留、只准改这里”，否则可能原样返回。确有必要才加一两项保留要求。
+
+- **改风格**：`把 {{ref 1}} 改成干笔水墨画风格，不要续写它。保留原来的运镜。`
+- **换人**：`把 {{ref 2}} 里柜台后的人换成 {{ref 1}} 中的林美。` 检查遮挡、影子、倒影和手部。
+- **去字幕**：`去掉画面底部的字幕，露出后面的柜台。` 不要先把字幕打糊，会留下痕迹。必要的招牌要保留。
+
+编辑默认会重新生成声音，要保留原声须加第 4 节的固定句。不能同时要求新台词和原声不变。困难的替换先提议做一张改好的静帧，经用户确认后作为目标样子。
+
+## 6. 借用动作
+
+提示词要短，写长没有明显帮助。角色外观归图片，动作归视频，并写明视频是否也管运镜和构图。素材里全身、手脚和接触点都要看得见，保留起势和收势。
+
+~~~text
+镜头16｜0–6 秒｜{{ref 1}} 中的林美跳 {{ref 2}} 里的舞步，动作和节奏跟随 {{ref 2}}，穿她自己的衣服。固定机位，全身入画。木地板上的脚步声，无人说话，无音乐。
+~~~
+
+方向、落脚、手部接触与脸分开检查。同一请求每次结果不同，官方建议生成几条挑最好的，约 4 条后收益变小；每条都收费，先取得用户同意。
+
+## 7. 白模变成片
+
+仅在用户要求并确认了 [Blender 白模](../blenderPrevis.md) 时使用，选没有标识和字幕的导出版本。
+
+1. 说明白模管什么：运镜、走位、切镜和时间。**不再用文字复述运镜和时间**，白模里已经有了；文字与白模冲突时，模型常常听文字的。
+2. 逐个写“蓝色人形是 {{ref 2}} 中的林美”。几何体看不出正面时，写明朝向。
+3. 外观归参考图。提示词里避免出现“白模、渲染、Blender、假人、占位”等词，官方指出这类词会让人物变得像假人。用 Muse 时以本条为准，不照抄白模文档里的“低精度占位”说明。
+4. 只补白模看不出的内容：表情、手部细节、台词和声音。动作描述与白模一致。
+5. 节点秒数等于白模时长，取整数秒。每段约 10 秒以内，每镜约 3 秒以上，太快的切镜常被跳过。与已确认分镜冲突时提出来，不自行改时长或拆分。
+
+示例按图片 → 视频的顺序连接，节点“视频用途”选“参考”：
+
+~~~text
+镜头运动、走位和切镜时间跟随 {{ref 4}}。蓝色人形是 {{ref 1}} 中的林美，橙色人形是 {{ref 2}} 中的阿俊，灰色长方体是 {{ref 3}} 店里的柜台。写实的真人和店铺。
+镜头20：林美沿着柜台内侧走，边走边看向门口，阿俊留在顾客一侧。
+镜头21：硬切。她在收银机前停下，抬眼对上他的视线，手指搭在柜台边。
+她的脚步声停下后，吊扇声还在继续。无人说话，无音乐。
+~~~
+
+## 8. 接着上一段拍
+
+使用真正采用的上一段视频，不是文件名或随手截的最后一帧。接入须支持 `previous_video`，Toonflow 现状见第 1 节。
+
+- 尽量传整段；超出输入上限时，经用户同意从副本**开头**剪掉，保留结尾。比例和尺寸全程一致。
+- 提示词称它为“上一段视频”，不写 `@Video1`。
+- 接入支持时，每段都重新附角色图，音色样本只在该角色本段要说话时附。ZZAI 续拍不收图片和音频，角色特征写进文字；要锁脸就改用参考模式开新镜头，先告诉用户接缝不会无缝。
+- 连续动作不要再附上一段的最后一帧。
+- 上一段的人声带进新段时，可提议使用去掉声音的副本；同时有环境声要延续时不用这招。
+
+开头二选一，写在提示词最前面：
+
+- **动作不断**：`从上一段视频无缝继续。镜头22｜0–5 秒｜半开的门以同样的速度继续打开，镜头跟着林美穿过门缝。进入走廊后，身后的吊扇声渐渐变小。`
+- **有意切镜**：`硬切到店外的走廊。镜头23｜0–5 秒｜镜头在走廊另一头固定不动，同一扇门朝镜头打开，吊扇声从变宽的门缝里传出来。`
+
+返回的只有新增部分，时长也只算新增部分。检查接缝处的动作、环境声、亮度和有没有重复台词。只用尾帧开新段是另一种较弱的做法，先说明并取得同意。
+
+## 9. 多段连接与修结尾
+
+在提示词之外记录：已确认单元与镜号、所用素材版本、画面方向、最后姿势、道具在谁手里、光线、最后一句台词、跨切镜的声音和下一段开场。
+
+- **连续戏**：动作或声音要连着才用续拍。每续一次都会重新编码，次数多了声音发闷、颜色偏移，所以少续、每段在允许范围内拍长一点。独立角度改用同一套角色、场景和音色参考。
+- **拼接**：按 24 fps 和输出尺寸拼接，用当时传入的那份处理后视频，不用原始文件。亮度跳变先查色彩标准（BT.709、BT.601 或 HDR）。
+- **快切分镜**：每镜一个看得懂的动作和明确切点。约 1.5 秒一镜时，一次请求最多约 16 镜。白模引导的镜头不适用，仍按约 3 秒以上。
+- **开头好、结尾坏**：在声音停顿处截住，保留好的开头，只把剩下部分当续拍重做，沿用原提示词的措辞。例如 12 秒单元在第 7 秒有干净切点，就用前 7 秒作上一段，请求 5 秒新内容，不是 12 秒。原候选保留，明显更好才采用。
+
+## 10. 出问题先查什么
+
+| 现象 | 先查 | 最小改动 |
+|---|---|---|
+| 同一人出现两个 | 角色卡被当成多人 | 写明几格是同一人，画面只出现一个 |
+| 切镜后脸或衣服变了 | 分镜图与角色卡矛盾 | 先改有问题的图 |
+| 多人漏掉、重复或排成一排 | 人数多、没写站位 | 逐个写位置和动作，或先做确认过的关键帧 |
+| 场景变成海报或屏幕 | 没指定用途 | 写“整场戏发生在 {{ref N}} 里” |
+| 多出切镜或漏镜 | 运镜冲突、时间太短 | 写明连续镜头，或写明硬切和新画面 |
+| 说错人、重复台词 | 台词写了两次、编号错、审阅文字连进节点 | 时间、说话人、音色、台词只绑定一次 |
+| 没台词却开口 | 没有写明 | 加“无人说话” |
+| 口型不准 | 没写时间 | 给每句台词加时间段 |
+| 音色不像 | 样本长短、音色形容词 | 换 10–12 秒样本，删形容词 |
+| 音色对、口音不对 | 样本的地区口音 | 换同地区样本，台词不改 |
+| 听的人跟着张嘴 | 画外声来源不清 | 写明谁在画外说，听的人闭嘴做什么 |
+| 道具换手或消失 | 前后状态对不上 | 每镜开头写在哪只手、什么状态 |
+| 招牌看不清或乱造字 | 没写原文、停留短、镜头快 | 引号写全文，字放大，停久一点 |
+| 暗场被打亮 | 模型会自动补光 | 用确认过的暗场关键帧定样子 |
+| 人物像假人、带白模颜色 | 用词或分工不清 | 删掉“渲染、占位”等词，按颜色对应角色 |
+| 改了等于没改 | 保留要求太多 | 只写要改的 |
+| 改风格变成续写 | 输入用途错 | 写“不要续写它”，核对是否被当成续拍发送 |
+| 续拍重复上一段结尾 | 又写了一遍旧动作 | 只写新动作，去掉尾帧图 |
+| 多了配乐 | 模型未遵守 | 加“无音乐”，仍出现就后期处理 |
+
+**提交前**：对照方案检查最终提示词、素材顺序、镜号、时间、台词和节点设置。没有示例占位、重复翻译、审阅备注或不存在的素材，然后回到准备确认停点。
+
+**生成后**：实际观看，并单独听一遍：谁在说、口音、逐字台词、时间、口型和前后连续。记录时间点和依据；无法播放或听音时标为待用户核验。任务成功不等于这一条可用。
+
+## 11. 第三方经验（非官方）
+
+2026-12-27 查阅。多数作者同时在卖模型服务，“实测”指作者自己生成并描述了结果，这里没有复核视频。与前文冲突时先按前文，拿不准就试片。
+
+**作者实测过的**
+
+- **台词速度**：[台湾一篇实测](https://seo.whoops.com.tw/muse-video-2/)的三句华语，按它公布的时间换算约每秒 3.5–4 个字。10 个字先留约 3 秒，再加反应时间。英文约每秒 2 个词。
+- **切镜误差**：[OpenArt 的 15 条测试](https://openart.ai/blog/muse-video-2-prompt-guide/)中，10 秒单镜全部通过；20 秒三段的切点误差在 0.6 秒内；30 秒五段有一刀晚了 1.1 秒。台词不要贴着切点写，前后留约半秒。
+- **站位**：三个人容易排成一排，逐个写“谁在哪里、正在做什么”后改善。
+- **小动作会漏**：“喝一口”这类小动作可能没拍到。重要的动作单独给时间，写清手、杯子和结束状态。
+- **声音描述会引出人声**：写“远处有孩子玩耍”，即使注明无人说话，仍出现了人声。需要安静时换成风声、风扇声等。
+- **会多出东西**：没写的眼镜、胡子、手表可能自己出现，衣服也会在不同片段间变化。用参考图固定，并在正文写出服装。
+- **左右位置不可靠**：提示词写明钥匙孔在左，成片仍在右。关键道具位置先做首帧图。
+
+**作者建议、没有对照测试的**
+
+- **先动作，再开口**：“林美放下筷子，看着他，平淡地说：……”，比只写“难过地说”更具体，也符合本流程的表演写法。
+- **真实感写具体瑕疵**：[fal 的写实指南](https://fal.ai/learn/tools/meta-muse-video-2-ugc-realism-prompting-guide)用毛孔、碎发、衣服的穿着痕迹、眼睛的反光，以及镜头慢半拍才跟上人物。只挑一两项，符合已确认风格才写。
+- **少用“8K、超写实、电影感”**这类空泛词，有作者认为会让皮肤像塑料。
+- **一镜一个运镜**：推、摇、环绕同时出现会互相抢。
+- **句子长度**：单镜约 100 个英文词，每多一镜约加 40 个词，可理解为一镜几句话，不必写满。
+- **结尾留白**：最后两三秒不安排台词，方便看反应和剪辑。
+
+**还没有人验证的**：没有找到马来西亚华语口音的测试，也没有中文与英文提示词的同条件对比。中文提示词有人用过并成功出片，但只是个例。
+
+更多官方示例：[多镜头保持角色一致](https://dev.meta.ai/docs/cookbook/keep-characters-on-model)、[单张产品图做广告](https://dev.meta.ai/docs/cookbook/single-image-product-ad)。
