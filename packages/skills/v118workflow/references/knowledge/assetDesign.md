@@ -41,24 +41,26 @@
 
 ### 角色卡版式与定稿
 
-按[角色卡版式选择](../generateAssets.md#角色卡版式选择)确定 A 或 B。两种版式都分两步生成：
+按[角色卡版式选择](../generateAssets.md#角色卡版式选择)确定 A、B 或 C。三种版式默认都分两步生成：
 
 1. **正面半身锁脸照**：优先竖版 3:4，单人正面，完整头顶至腰胯附近，面部清楚、表情自然中性，简洁背景与均匀光照。以锁定五官、脸型、发际线、发型和肤色为主，保留上装与可见配饰。不要为展示裤脚或鞋缩小人脸。写实风格的肤质见下方“写实肤质”。
-2. **角色卡**：实际输入已确认的正面半身照，沿用人物身份和可见造型，不沿用半身构图；体型、下装、鞋和背部按已确认设定补全。选用后供衍生、分镜与视频引用，半身照作为来源保留在同一资产记录中。模型不支持图片参考时，说明情况并请用户确认是否改为单次生成所选版式，不虚构参考绑定。
+2. **角色卡**：实际输入已确认的正面半身照，沿用人物身份，不沿用半身构图；B、C 版只继承与目标造型一致且可见的衣物及配饰，用户明确指定用旧照直接换装制卡时按下方分件替换。A、B 补全已确认的全身造型，C 只展示胸像范围。选用后供衍生、分镜与视频引用，半身照作为来源保留在同一资产记录中。模型不支持图片参考时，说明情况并请用户确认是否改为单次生成所选版式，不虚构参考绑定。
 
 **B 单脸三格（默认）**：一张横图，唯一正脸放大在左格，避免正面全身的小脸干扰身份参考。只有中格省略头部；右格用完整背影保留后脑、发长及头发与服装的遮挡关系。不画侧面，不把中格放大到与右格头顶齐平。优先横版 16:9，模型支持且已确认时用 4K。
 
 **A 标准四格（可选）**：从左至右为正脸近景、正面全身、约 90° 侧面全身、约 180° 背面全身。近景从完整头顶至锁骨，双眼平视，左右脸完整可见，不用 3/4 侧脸或低头仰头代替；三个全身从头顶到脚底完整，不裁掉发饰、衣摆和鞋。
 
-**写实肤质**：写实风格的锁脸照、A/B 角色卡和换装，写提示词和验收前都读取 [FOYEGE 皮肤活人感](foyegeSkinRealism.md)，并按[写实肤质填写](#写实肤质填写)补进提示词；用户已有参考图、跳过锁脸照直接制卡时同样要读。非写实风格不读、不填。参考脸图模糊或过度磨皮时先说明并建议更换或先修，因为后续图片和视频会放大这些问题。锁脸照优先提议所选模型支持的最高分辨率（有 4K 时用 4K），随生成方案一起确认。
+**C 半身三视图（可选）**：优先横版 16:9，三幅等宽胸像从左至右是正面、朝画面左侧的斜侧面和正背面。头顶完整、下缘在胸线以下且腰线以上；重点记录同一人的脸部转折、发型层次和可见上装，不替代全身服装资料。
 
-两种版式共用：
+**写实肤质**：写实风格的锁脸照、A/B/C 角色卡和换装，写提示词和验收前都读取 [FOYEGE 皮肤活人感](foyegeSkinRealism.md)，并按[写实肤质填写](#写实肤质填写)补进提示词；用户已有参考图、跳过锁脸照直接制卡时同样要读。非写实风格不读、不填。参考脸图模糊或过度磨皮时先说明并建议更换或先修，因为后续图片和视频会放大这些问题。锁脸照优先提议所选模型支持的最高分辨率（有 4K 时用 4K），随生成方案一起确认。
 
-- 同一人、同一体型、同一套衣服；发型只在保留头部的视图间一致（B 的中格不显示任何发丝）。钮扣、衣襟、纹样、口袋、腰带、鞋和配饰位置一致。
+三种版式共用：
+
+- 同一人、同一体型、同一套衣服；发型只在保留头部的视图间一致（B 的中格不显示任何发丝）。只核对取景范围内可见的衣装结构、纹样和配饰位置。
 - 简洁背景与主体有明度区别，灯光均匀而保留结构。常用浅灰；日式动画可用象牙白，国风二维可用月白，黏土可用暖奶油，真人都市电影可用中灰背景纸。
 - 真人分支理解为同一次人物棚拍的记录，保留自然重心，不使用假人式立正；三维/二维用对应媒介表达，不能混入照片术语。
 - 宽画幅便于并排，但只选当前模型实际支持的比例。若一次输出无法清楚容纳，先说明并确认分图方案，仍保留所选版式的全部视角。
-- 国风赛博旧基础模板只有面部超特写；本流程保留其“差异化面孔”方法，再统一补全全身资料，不能把一张脸当作完成的角色设定。
+- 国风赛博旧基础模板只有面部超特写；本流程保留其“差异化面孔”方法，再按所选版式补齐视角，不把单张脸部特写当作完整角色卡。
 
 ### 角色造型分层与变体
 
@@ -177,7 +179,7 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 单幅半身构图，不拉远至全身，不加其他视角、剧情环境、手持道具或标签叠字。
 ```
 
-第二步，只有选 **A 标准四格** 时使用下段；默认跳到 B：
+第二步只填所选版式。**A 标准四格** 使用下段：
 
 ```text
 [所选画风与媒介]的角色设定资料，[角色名/身份/年龄阶段]。
@@ -189,21 +191,54 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 [简洁背景]，[符合媒介的展示光照]；不加入剧情环境或手持道具，不加标签叠字。
 ```
 
-第二步，**B 单脸三格（默认）**：用英文填好下段，不叠加 A 的视角要求。`[portrait]` 指已确认的正面半身照，按实际输入顺序替换为模型支持的引用标记；不支持标记时用自然语言指明已绑定的图。
+**B、C 共用的参考图规则**：用英文填所选模板，不叠加其他版式的视角要求。先看制卡节点实际输入的图，不靠文件名、上一步提示词或预期结果判断图里穿了什么。`[portrait]` 是已确认的身份照；各图按真实输入顺序替换为模型支持的引用标记，不支持标记时用自然语言指明已绑定的图。
+
+**先分清人物和衣物的依据。** 对照目标造型，只处理所选取景范围内的衣物和配饰。把适用句写进 REFERENCE，不输出判断过程：
+
+- 已相符且看得见：`Keep [specific visible items and details] exactly as shown.` 新造型已定稿就不再提旧衣。
+- 用户指定沿用原照身份但要换装：`Replace [visible old item] completely with [target item]. [Describe the new neckline, coverage or silhouette wherever visible, including the portrait.]` 旧衣只在替换句点名一次，不与保留项重叠。配饰单独判断去留，保留时写明相对锁骨、领口等的位置。
+- 图外或被遮挡的部分只按确认设定写进 OUTFIT，不声称来自照片。另接服装图时写 `Use [wardrobe] only for [specified garments and construction], not for the wearer's face, build or pose.` 同一细节有冲突且用户未指定取舍时先确认。
+- 脸部用原照中可核对的相对位置和轮廓，不猜脸型、族裔或妆容。保留角色已确认的年龄、身份与画风。只改获准的表情动作，例如 `Gently bring the lips together without changing their thickness, outline or natural texture.` 不需要闭唇就删去此句。
+
+**C 半身三视图（可选）**：用下段。若另接版式样图，只取三个朝向、胸像裁切、比例和间距，不继承样图人物、发色、服装或配饰。长发超出下缘时自然出画，不缩短发长或拉远镜头。
 
 ```text
-Create one landscape character reference sheet in [visual style and medium]. Show the same person in three vertical panels, left to right: 40%, 30%, 30%. Use [portrait] for identity and visible clothing, not for framing. Show exactly one face, in the left panel only.
+Create one [approved landscape ratio] sheet of three equally sized bust portraits of [name, confirmed age and identity] in [visual style and medium]. Arrange the same person in three equal-width spaces on one continuous [plain neutral backdrop].
 
-SCALE — Treat the center and right panels as a matched front and rear pair. Use the same camera distance, body scale, relaxed stance and floor line. Align shoulders, waist, knees and soles across both panels. Keep both hands and shoes fully visible.
+REFERENCE — Use [portrait] for facial identity, hairline, skin tone and neck-to-shoulder proportions. Preserve the eye spacing and tilt, nose and lip contours, jawline and natural asymmetry as the head turns. [Item-specific instructions for the visible upper body only.] Keep the same expression, makeup and hair color throughout.
 
-RIGHT (30%) — Set the scale here. Show the complete figure facing directly away, from the crown to the soles, with a small margin above and below. Show the back of the head and [rear hairstyle, length and how it falls over the collar]. No head turn or visible profile.
+FRAMING — Keep the camera at eye level at a fixed distance. Show all three heads in full with similar headroom, crowns and shoulders at matching heights and the same crop below the chest but above the waist. Leave space between silhouettes. Let long hair continue past the lower edge when needed.
 
-CENTER (30%) — Show the front view at exactly the scale established on the right. Keep the shoulders and feet in place. Replace only the head and all hair with the seamless background. Leave a short, smooth neck base fully inside the frame, with uninterrupted empty background above it up to the top edge. Reserve the entire space occupied by the head on the right. Keep the neckline, shoulders, chest and sleeves completely free of hair. Do not zoom in, stretch the torso or crop the head out of frame.
+LEFT — Face and shoulders square to camera, eyes looking straight into the lens. Show [fringe, parting, hair framing the face and visible neckline].
 
-LEFT (40%) — A large straight-on portrait from the crown to the collarbones, with a little space above the hair. Eyes level, neutral expression. Match [facial features, skin tone, hairline, hairstyle and color] to the portrait reference.
+CENTER — Turn the head and shoulders together about 60 degrees toward the left edge of the image. Keep the gaze in the direction of the turn. Show the near eye, cheek, nose bridge, lips and jaw in a three-quarter view, with [side layers and how the hair falls over the shoulder]. Neither a second frontal pose nor a strict 90-degree profile.
 
-Build: [confirmed body proportions]. Outfit: [top, bottoms, footwear, accessories, colors, materials and back details]. Keep the same outfit wherever visible. Use [plain neutral background and soft even lighting]. No extra views, labels, borders, watermarks or props.
+RIGHT — Turn fully away, back of the head and shoulders square to camera. No cheek or profile visible. Show [crown, rear hair volume, layers, fall and how the hair overlaps the back neckline].
+
+OUTFIT — [One approved top, neckline, fabric, color and accessories] seen from three angles, with natural occlusion. FINISH — [One lighting setup, color balance and texture appropriate to the medium]. No full-length figures, extra close-ups, dividers, captions, borders or watermarks.
 ```
+
+**B 单脸三格（默认）**：仅此版使用中格遮罩和全身对齐规则。
+
+```text
+Create one [approved landscape ratio] character sheet in [visual style and medium] of [name, confirmed age and identity] wearing [target look]. Show the same person in three views across one continuous [neutral backdrop], with exactly one visible face, on the left.
+
+REFERENCE — Use [portrait] as the sole source for facial identity. Preserve the outline from hairline to chin, skin tone, neck-to-shoulder proportions and [other confirmed traits to retain]. Do not copy the framing. [Item-specific instructions.]
+
+LEFT (40%) — Straight-on close-up, eyes level with the lens, expression relaxed. Preserve the size, spacing and tilt of the eyes, eyelid contours, nose tip and nostril width, lip peaks and mouth corners, and the curve from cheeks to chin. Keep natural asymmetry and [distinctive visible features, hairline, parting, color and loose strands]. [Only the approved expression change.] Do not enlarge the eyes, slim the face, sharpen the chin or redesign the makeup. Frame the entire crown to just below the collarbones, showing [visible target neckline and accessories]. Shoulders may crop at the sides; keep hair out of the center view.
+
+SCALE — Place two full figures of [confirmed build] at the same height, camera angle and distance. Turn the right figure 180 degrees in place. Align shoulders, waist, knees and soles horizontally. Arms relaxed at the sides, hands fully visible, feet parallel and slightly apart. Leave a small margin above the right crown and below both pairs of shoes.
+
+CENTER (30%) — Front view. Apply a clothing-catalog mask in place: fill the head and all hair with the surrounding backdrop down to the lower neck. Leave uninterrupted background to the top edge, reserving the full head space seen on the right. Keep the natural neck base, [visible collarbones, neckline, accessories, shoulder seams and sleeves] and the entire outfit down to the soles. No chin, stray hair, mannequin or exposed cut surface. Do not raise the shoulders, zoom in or stretch the body.
+
+RIGHT (30%) — Full back view from crown to heels, back of head square to camera, no profile. [Rear hair length, fall and which parts of the collar, shoulders and back remain visible.]
+
+OUTFIT — [One outfit: fabric, color, fit, neckline, sleeves, hem relative to waistband, front and back construction, lower garment length, footwear materials and soles.] Keep every visible detail consistent across views, including [accessory placement].
+
+FINISH — [Lighting, texture and perspective appropriate to the chosen medium.] No dividing lines, color blocks, borders, lettering, props, watermarks or extra views.
+```
+
+真人都市电影的 FINISH 可写：`All three views belong to the same live-action urban film wardrobe session on a seamless mid-gray sweep. Eye-level natural perspective, broad soft frontal light, even side fill, neutral white balance and soft contact shadows under the shoes. Preserve fine 35 mm grain, individual hair strands, [actual fabric weaves, seams, shoe textures and natural folds].` 按实际材质填，例如针织细罗纹、牛仔斜纹和帆布鞋面织纹；另按下方规则在 LEFT 后写分区肤质，不把摄影或示例服饰套给其他画风。
 
 仅当用户已选用且实际接入版式参考图时，在首段后加入以下一句，按真实引用替换 `[layout]`。没有版式图则整句省略，不额外生成或要求第二张参考图。
 
@@ -211,7 +246,9 @@ Build: [confirmed body proportions]. Outfit: [top, bottoms, footwear, accessorie
 Use [layout] only for panel widths, framing, body scale, shoulder and floor alignment, and the empty space above the center figure. Ignore its identity, anatomy, hairstyle, outfit and colors.
 ```
 
-换装时只在第一步加入“以已绑定的父图作为身份参考，只展示同一人的正面半身，不复制父图的分栏。不变：[脸型/五官/发色]；仅改：[上装、可见配饰及获准变化]”。第二步按所选模板使用确认后的新造型半身照和整套服装设定，逐栏保持同一套衣鞋，不再用旧父图替换新定稿。其他变身或形态按已确认的父图及变化范围处理。
+**B、C 换装**：第一步用已绑定的父图锁定身份，按上面的分件规则写清保留和替换，只展示正面半身，不复制分栏。第二步用已确认的新造型半身照制卡，不再混入旧父图。仅当用户明确指定直接用旧照做 B 或 C 卡时，才把替换句带入制卡提示词。C 按正面、斜侧和背面的实际遮挡写上装与配饰，不照搬下面 B 的格位。
+
+例如原照穿蓝格纹抹胸、要求保留项链换短袖时：`Keep the fine silver chain and pendant at the same point below the collarbones in the portrait and front view. Replace the blue plaid strapless top completely with an ivory ribbed crew-neck tee. The ivory neckline is visible in the portrait; the fabric covers both shoulders and reaches mid-upper arm in front and back.` 验收时对照原照看眼鼻口与下颌是否变形，再查左格领口、中格肩袖、背面材质和配饰落点；任何一格残留旧衣都不通过。
 
 #### 写实肤质填写
 
@@ -228,6 +265,8 @@ B 单脸三格在 LEFT 段后加入（无锁脸照时，把 `the portrait refere
 ```text
 SKIN — Left panel: carry over the skin of the portrait reference without smoothing it. One skin state only: [naturally semi-matte]. Fine texture on the forehead, slightly more visible pores beside the nostrils, uneven texture across the cheeks, thin, delicate skin texture under the eyes, lips slightly moist at the center and drier at the edges. Keep [one or two subtle natural variations]. Small, broken highlights only on the nose bridge, upper cheekbones and center of the lower lip; cheeks and jaw stay low in reflectivity. Center and right panels: show only the same overall skin tone and the difference in reflectance between bare skin and fabric, with no pore-level detail.
 ```
+
+C 半身三视图复用上段的分区肤质，把 `Left panel` 改为 `Front and three-quarter views, wherever visible`，删去 `Center and right panels` 开始的全身说明。正脸和斜侧脸保留相同的肤质与辨识点，高光随转向自然变化；背面仅写可见颈肩肤色，不为展示脸部细节而回头。
 
 A 标准四格在“四角度是同一人物”一行后加入：
 
@@ -291,7 +330,8 @@ A 标准四格在“四角度是同一人物”一行后加入：
 
 生成前核对设计卡、提示词、参考图和参数是否同一版本；沿用已确认范围，不新增未授权批次。设计稿、排队、生成中、候选、已选用须分清，不能跳过主流程的确认点。
 
-- 基础角色及换装：第一步验正面半身照的脸、发型、肤色和可见服饰，不要求露腿或鞋；换装另查父图输入。第二步核对半身照已确认并实际绑定（不支持参考时核对获批的单次方案），角色卡的身份、年龄、肤发与半身照一致，体型、完整服饰及鞋履符合设定。
+- 基础角色及换装：第一步验正面半身照的脸、发型、肤色和可见服饰，不要求露腿或鞋；换装另查父图输入。第二步核对半身照已确认并实际绑定（不支持参考时核对获批的单次方案），角色卡的身份、年龄、肤发与半身照一致，可见服饰符合设定；仅 A、B 要求完整体型、下装和鞋履。
+  - C 半身三视图：正面、朝画面左侧斜转、正背面依次排列，三格头顶完整、头部等大、肩线和胸像裁切一致。正脸和斜侧脸是同一个人，背面不露脸；核对发缝、层次、发色和上装连续性。中格去头、重复正脸、纯侧面、出现全身或多出特写均不通过。
   - A 标准四格：正脸特写和正、侧、背三个全身齐全，头脚完整。
   - B 单脸三格：左格唯一正脸，发顶完整；右格后脑、发型及鞋完整，无侧脸。中格短颈上缘与画框之间须有连续背景，衣领、肩胸无残发。中格颈部顶框、长发垂到上衣、只对齐鞋底却肩腰错位都不通过；也不接受多脸、中格补头、右格去头或多出侧面。
   - 写实肤质：放大锁脸照和角色卡正脸，核对各部位纹理有别、高光小而不连片、双颊与下颌不泛油光；与已确认的脸部参考相比没有被磨平，也没有新增痣、疤或满脸粗大毛孔。全身格只核对肤色一致。
