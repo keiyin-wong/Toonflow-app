@@ -26,7 +26,10 @@ type MediaKind = "image" | "video" | "audio";
 type EndpointKind = "video" | "videoGen" | "minimaxV2" | "image" | "midjourney" | "audio" | "music";
 type Up = (input: MediaInput, mediaType: MediaKind) => Promise<string>;
 type Task = { endpointKind: EndpointKind; path: string; body: Input; estimatePath?: string };
-type RefStyle = "seedance" | "plain" | "pixverse" | "picture" | "klingImage" | "krea";
+type RefStyle = "seedance" | "plain" | "pixverse" | "picture" | "klingImage" | "krea" | "muse";
+type ReferencedVideoRequest = VideoRequest & {
+  referenceOrder?: ({ type: "image" | "video" | "audio"; index: number } | { type: "firstFrame" | "lastFrame" | "text" })[];
+};
 
 const mimeExt: Record<string, string> = {
   "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/bmp": "bmp",
@@ -146,19 +149,39 @@ async function uploadAll(up: Up, items: MediaInput[] | undefined, mediaType: Med
 }
 
 function cleanPrompt(prompt: unknown, style: RefStyle = "seedance", counts: [number, number, number] = [0, 0, 0]): string {
-  return String(prompt ?? "").replace(/\{\{ref (\d+)\}\}/g, (_marker, value: string) => {
+  return String(prompt ?? "").replace(/\{\{ref (\d+)\}\}/g, (marker: string, value: string, offset: number, source: string) => {
     let index = Number(value);
-    if (style === "klingImage") return `@Image${index}`;
+    // 后面紧跟字母数字时加空格，避免「Image 1」与「2个人」连成「Image 12个人」。
+    const gap = /^\w/.test(source.slice(offset + marker.length)) ? " " : "";
+    if (style === "klingImage") return `@Image${index}${gap}`;
     if (style === "krea") return `<image-${index}>`;
     for (const [pos, label] of (["Image", "Video", "Audio"] as const).entries()) {
       if (index > counts[pos]) { index -= counts[pos]; continue; }
-      if (style === "seedance") return `@${label} ${index}`;
-      if (style === "plain") return `${label} ${index}`;
-      if (style === "pixverse") return `@${label.toLowerCase()}${index}`;
+      if (style === "seedance") return `@${label} ${index}${gap}`;
+      if (style === "plain") return `${label} ${index}${gap}`;
+      if (style === "muse") return `@${label}${index}${gap}`;
+      // 文档要求 PixVerse 的素材名称后留空格。
+      if (style === "pixverse") return `@${label.toLowerCase()}${index}${/^\S/.test(source.slice(offset + marker.length)) ? " " : ""}`;
       if (style === "picture") return `<${label === "Image" ? "Picture" : label} ${index}>`;
     }
-    return style === "seedance" ? `@Image ${value}` : `Image ${value}`;
+    return `${style === "seedance" ? "@" : ""}Image ${value}${gap}`;
   }).trim();
+}
+
+/** 画布可交错连接各类素材；按 referenceOrder 把 {{ref N}} 换成首帧、尾帧、图片、视频、音频顺序的编号，再由 cleanPrompt 转换。 */
+function orderedPrompt(request: ReferencedVideoRequest): string {
+  const order = request.referenceOrder;
+  if (!order) return request.prompt;
+  const lastFrame = request.firstFrame ? 2 : 1;
+  const image = lastFrame + (request.lastFrame ? 1 : 0);
+  const video = image + (request.images?.length ?? 0);
+  const starts = { firstFrame: 1, lastFrame, image, video, audio: video + (request.videos?.length ?? 0) };
+  return request.prompt.replace(/\{\{ref (\d+)\}\}/g, (marker, value: string) => {
+    const reference = order[Number(value) - 1];
+    if (!reference) return marker;
+    if (reference.type === "text") return `参考 ${value}`;
+    return `{{ref ${starts[reference.type] + ("index" in reference ? reference.index : 0)}}}`;
+  });
 }
 
 function extraInput(other?: Record<string, unknown>): Input {
@@ -572,7 +595,8 @@ async function buildImage(model: string, request: ImageRequest, up: Up): Promise
 
 // ---------- 视频请求构造 ----------
 
-async function buildVideo(model: string, request: VideoRequest, up: Up): Promise<Task> {
+async function buildVideo(model: string, input: ReferencedVideoRequest, up: Up): Promise<Task> {
+  const request = { ...input, prompt: orderedPrompt(input) };
   const ratio = request.ratio && request.ratio !== "auto" && request.ratio !== "adaptive" ? request.ratio : undefined;
 
   // 1. MiniMax-H3（独立 V2 接口）
@@ -635,6 +659,10 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
   const path = isVideoGenPath ? "/v1/video/generations" : "/v1/videos";
   const body: Input = { model };
   const metadata: Input = {};
+  // 供自行组装请求的模型换算引用编号，避免把视频、音频引用写成图片。
+  const refCounts: [number, number, number] = [
+    (request.firstFrame ? 1 : 0) + (request.lastFrame ? 1 : 0) + (request.images?.length ?? 0), request.videos?.length ?? 0, request.audios?.length ?? 0,
+  ];
   const finish = (): Task => {
     if (Object.keys(metadata).length) body.metadata = metadata;
     return { endpointKind, path, estimatePath: "/v1/video/generations/estimate", body };
@@ -647,7 +675,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
     const audios = await uploadAll(up, request.audios, "audio", 1);
     if (!images.length && !videos.length) throw new Error(`ZZAI：${model} 至少需要 1 张人物照片或 1 段人物视频`);
     if (!audios.length) throw new Error(`ZZAI：${model} 需要恰好 1 段驱动语音`);
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (prompt) body.prompt = prompt;
     if (images.length) body.images = images;
     if (videos.length) metadata.video_url = videos[0];
@@ -659,7 +687,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
 
   // 4. Kling 4.0 新系列（t2v / i2v / omni 使用 image_urls / video_urls；flash 使用顶层 resolution / aspect_ratio）
   if (model === "kling-v4-t2v" || model === "kling-v4-i2v" || model === "kling-v4-omni") {
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (!prompt) throw new Error(`ZZAI：${model} 需要填写提示词`);
     body.prompt = prompt;
     if (request.audios?.length) throw new Error(`ZZAI：${model} 不直接接收音频 URL，音色请通过 extraInput 传入 metadata.voiceIds`);
@@ -704,7 +732,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
     return finish();
   }
   if (model === "kling-v4-flash") {
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (!prompt) throw new Error("ZZAI：kling-v4-flash 需要填写提示词");
     body.prompt = prompt;
     const rawImgs = request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : (request.images ?? []);
@@ -791,7 +819,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
     return finish();
   }
   if (model === "comfyui-h3-selflift-avatar" || model === "comfyui-h3-selflift-dual" || model === "comfyui-h3-selflift-mv") {
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (!prompt) throw new Error(`ZZAI：${model} 需要填写提示词`);
     const needImgs = model === "comfyui-h3-selflift-mv" ? 3 : 1;
     const images = await uploadAll(up, request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : request.images, "image", needImgs);
@@ -806,7 +834,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
     return finish();
   }
   if (model === "comfyui-h3-audio" || model === "comfyui-h3-selflift-scene") {
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (!prompt) throw new Error(`ZZAI：${model} 需要填写提示词`);
     const maxImgs = model === "comfyui-h3-audio" ? 9 : 2;
     const images = await uploadAll(up, request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : request.images, "image", maxImgs);
@@ -825,7 +853,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
     return finish();
   }
   if (model === "comfyui-h3-continue" || model === "comfyui-h3-person-swap") {
-    const prompt = cleanPrompt(request.prompt, "plain");
+    const prompt = cleanPrompt(request.prompt, "plain", refCounts);
     if (!prompt) throw new Error(`ZZAI：${model} 需要填写提示词`);
     const images = await uploadAll(up, request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : request.images, "image", 9);
     if (!images.length) throw new Error(`ZZAI：${model} 至少需要 1 张参考图`);
@@ -846,25 +874,39 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
 
   // 7. Muse Video 2 & 1（顶层 aspect_ratio / duration / resolution；Muse 1 不支持视音频）
   if (model === "zhenzhen-video-muse2" || model === "zhenzhen-video-muse") {
-    if (model === "zhenzhen-video-muse" && (request.videos?.length || request.audios?.length)) {
+    const isMuse2 = model === "zhenzhen-video-muse2";
+    if (!isMuse2 && (request.videos?.length || request.audios?.length)) {
       throw new Error("ZZAI：zhenzhen-video-muse 不支持视频或音频参考");
     }
-    const maxImgs = model === "zhenzhen-video-muse2" ? 20 : 9;
-    const images = await uploadAll(up, request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : request.images, "image", maxImgs);
-    const videos = model === "zhenzhen-video-muse2" ? await uploadAll(up, request.videos, "video", 1) : [];
-    const audios = model === "zhenzhen-video-muse2" ? await uploadAll(up, request.audios, "audio", 1) : [];
-    const prompt = cleanPrompt(request.prompt, "plain", [images.length, videos.length, audios.length]);
+    const imageInputs = request.firstFrame ? [request.firstFrame, ...(request.images ?? [])] : (request.images ?? []);
+    const videoOnly = !!request.videos?.length && !imageInputs.length && !request.audios?.length;
+    const usage = isMuse2 ? String(request.other?.generationType ?? "auto") : "auto";
+    if (usage === "extend" && !videoOnly) throw new Error("ZZAI：Muse Video 2 续拍只能连接 1 段视频，不能同时连接图片或音频");
+    // 自动：只有一段视频时续拍；要改片或借用动作，须把“视频用途”选为参考。
+    const extending = usage === "extend" || (usage !== "reference" && videoOnly);
+    const referencing = !extending && (!!request.videos?.length || !!request.audios?.length || imageInputs.length > 1
+      || (!!imageInputs.length && (usage === "reference" || Array.isArray(request.mode))));
+    // 文档只允许纯文字生成超过 30 秒，单图首帧同样受限。
+    if (isMuse2 && (extending || referencing || imageInputs.length) && request.duration && request.duration > 30) {
+      throw new Error("ZZAI：Muse Video 2 使用图片、视频或音频时，时长须为 4–30 秒");
+    }
+    const imageBytes = imageInputs.reduce((total, item) =>
+      total + (item.type === "url" && /^https?:\/\//i.test(item.url) ? 0 : bytesOf(item).data.byteLength), 0);
+    if (imageBytes > 11 * 1024 * 1024) {
+      throw new Error(`ZZAI：${model} 的参考图合计不能超过 11 MiB，当前约 ${(imageBytes / 1024 / 1024).toFixed(1)} MiB，请先压缩图片`);
+    }
+    const images = await uploadAll(up, imageInputs, "image", isMuse2 ? 20 : 9);
+    const videos = await uploadAll(up, request.videos, "video", 1);
+    const audios = await uploadAll(up, request.audios, "audio", 1);
+    const prompt = cleanPrompt(request.prompt, isMuse2 ? "muse" : "plain", [images.length, videos.length, audios.length]);
     if (!prompt) throw new Error(`ZZAI：${model} 需要填写提示词`);
     body.prompt = prompt;
     if (images.length) body.images = images;
     if (videos.length) metadata.video_url = videos;
     if (audios.length) metadata.audio_urls = audios;
-    if (model === "zhenzhen-video-muse2") {
-      if (videos.length && !images.length && !audios.length) body.generation_type = "extend";
-      else if (images.length > 1 || videos.length || audios.length || Array.isArray(request.mode)) body.generation_type = "reference";
-    }
+    if (isMuse2 && (extending || referencing)) body.generation_type = extending ? "extend" : "reference";
     if (ratio) body.aspect_ratio = ratio;
-    if (request.duration) body.duration = request.duration;
+    if (request.duration) body.duration = Math.round(request.duration);
     if (request.resolution) body.resolution = request.resolution.toLowerCase();
     return finish();
   }
@@ -959,7 +1001,7 @@ async function buildVideo(model: string, request: VideoRequest, up: Up): Promise
   // 10. 其余所有标准 /v1/videos 模型（Seedance t2v/i2v、HappyWan、Wan 3.0/2.7、HappyHorse、Hailuo、MiniMax H3 ComfyUI/OW、Kling 4.5/3/O3、Vidu、FLUX、MAGI-2、PixVerse、Vivix）
   const isPictureStyle = model.startsWith("minimax-h3-comfyui-") || model === "minimax-h3-turbo/se-tudou-drama";
   const isPixverse = model === "pixverse-v7";
-  const refStyle: RefStyle = isPictureStyle ? "picture" : isPixverse ? "pixverse" : isSeedance ? "seedance" : "plain";
+  const refStyle: RefStyle = isPictureStyle ? "picture" : isPixverse ? "pixverse" : isSeedance ? "seedance" : model === "magi-2-per-task" ? "muse" : "plain";
 
   // 文档明示不支持视频输入的模型拦截
   const noVideoModels = new Set([
@@ -1916,7 +1958,7 @@ export default {
     {"id":"zhenzhen-video-g-omni-flash-lowprice","label":"zhenzhen-video-g-omni-flash-lowprice","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text","singleImage",["imageReference:3","videoReference:1"]],"durationResolutionMap":[{"duration":[4,6,8,10],"resolution":["720p","1080p","4k"]}]},
     {"id":"zhenzhen-video-gk-v15","label":"zhenzhen-video-gk-v15","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text",["imageReference:7"]],"durationResolutionMap":[{"duration":[6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p"]}]},
     {"id":"zhenzhen-video-muse","label":"zhenzhen-video-muse","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text",["imageReference:9"]],"audio":true,"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10],"resolution":["720p"]}]},
-    {"id":"zhenzhen-video-muse2","label":"zhenzhen-video-muse2","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text","singleImage",["imageReference:20","videoReference:1","audioReference:1"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60],"resolution":["720p"]}]},
+    {"id":"zhenzhen-video-muse2","label":"zhenzhen-video-muse2","type":"video","rules":[{"type":"select","field":"generationType","title":"视频用途（generation_type）","value":"auto","options":[{"label":"自动（只连 1 段视频时续拍）","value":"auto"},{"label":"参考：改片、借用动作或运镜","value":"reference"},{"label":"续拍：只连 1 段视频","value":"extend"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text","singleImage",["imageReference:20","videoReference:1","audioReference:1"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60],"resolution":["720p"]}]},
     {"id":"zhenzhen-video-v31-fast","label":"zhenzhen-video-v31-fast","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text","singleImage","endFrameOptional",["imageReference:3"]],"durationResolutionMap":[{"duration":[8],"resolution":["720p","1080p","4k"]}]},
     {"id":"zhenzhen-video-v31-lite","label":"zhenzhen-video-v31-lite","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text"],"durationResolutionMap":[{"duration":[8],"resolution":["720p","1080p","4k"]}]},
     {"id":"zhenzhen-video-v31-quality","label":"zhenzhen-video-v31-quality","type":"video","rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选，合并进请求体（metadata 浅合并），例如 {\"seed\": 42}"}}],"mode":["text","singleImage","endFrameOptional"],"durationResolutionMap":[{"duration":[8],"resolution":["720p","1080p","4k"]}]},

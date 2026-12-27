@@ -723,3 +723,94 @@ describe("ZZAI 复审 7 项缺陷专项回归", () => {
       .rejects.toThrow(/24–720/);
   });
 });
+
+describe("ZZAI 引用编号与 Muse Video", () => {
+  type VideoInput = Parameters<NonNullable<Awaited<ReturnType<typeof loadMediaProviderSource>>["generateVideo"]>>[0];
+  const link = (name: string) => ({ type: "url" as const, url: `https://cdn.example.com/${name}` });
+
+  /** 提交一次并返回请求体；referenceOrder 由宿主附加，不在公共请求类型里。 */
+  async function submit(request: VideoInput & { referenceOrder?: unknown }) {
+    const { mockFetch, calls } = createMockFetch(req => req.url.endsWith("/v1/files/upload")
+      ? jsonRes({ url: "https://cdn.zzai.test/upload.png" })
+      : req.method === "POST"
+        ? jsonRes({ id: "task_ref", status: "queued" })
+        : jsonRes({ status: "completed", metadata: { url: "https://cdn.zzai.test/out.mp4" }, data: { status: "SUCCESS", result_url: "https://cdn.zzai.test/out.mp4" } }));
+    const provider = await loadMediaProviderSource(zzaiSource, { apiKey: fakeApiKey }, undefined, mockFetch);
+    await provider.generateVideo!(request);
+    const posts = calls.filter(call => call.method === "POST" && !call.url.endsWith("/v1/files/upload"));
+    expect(posts.length).toBe(1);
+    return JSON.parse(posts[0].body!) as Record<string, unknown> & { metadata?: Record<string, unknown> };
+  }
+
+  // 画布连接顺序：视频、图片 1、音频、文字、图片 2
+  const mixed = {
+    prompt: "{{ref 1}}|{{ref 2}}|{{ref 3}}|{{ref 4}}|{{ref 5}}",
+    images: [link("a.png"), link("b.png")], videos: [link("v.mp4")], audios: [link("s.wav")],
+    referenceOrder: [{ type: "video", index: 0 }, { type: "image", index: 0 }, { type: "audio", index: 0 }, { type: "text" }, { type: "image", index: 1 }],
+  };
+
+  test("Muse Video 2 交错连接时编号与素材字段一致，没有顺序时按图片、视频、音频计数", async () => {
+    const mode = ["imageReference:20", "videoReference:1", "audioReference:1"];
+    const body = await submit({ ...mixed, model: "zhenzhen-video-muse2", mode } as VideoInput);
+    expect(body.prompt).toBe("@Video1|@Image1|@Audio1|参考 4|@Image2");
+    expect(body.images).toEqual([mixed.images[0].url, mixed.images[1].url]);
+    expect(body.metadata).toEqual({ video_url: [mixed.videos[0].url], audio_urls: [mixed.audios[0].url] });
+    expect(body.generation_type).toBe("reference");
+    const unordered = await submit({ ...mixed, model: "zhenzhen-video-muse2", mode, prompt: "{{ref 2}}|{{ref 3}}|{{ref 4}}", referenceOrder: undefined } as VideoInput);
+    expect(unordered.prompt).toBe("@Image2|@Video1|@Audio1");
+  });
+
+  test("Muse Video 2 视频用途：自动、参考、续拍与单图首帧", async () => {
+    const base = { model: "zhenzhen-video-muse2", prompt: "继续", duration: 5 };
+    const video = { ...base, videos: [link("v.mp4")] };
+    expect((await submit(video as VideoInput)).generation_type).toBe("extend");
+    expect((await submit({ ...video, other: { generationType: "reference" } } as VideoInput)).generation_type).toBe("reference");
+    expect((await submit({ ...video, other: { generationType: "extend" } } as VideoInput)).generation_type).toBe("extend");
+    expect((await submit({ ...base, firstFrame: link("a.png"), mode: "singleImage" } as VideoInput)).generation_type).toBeUndefined();
+    await expect(submit({ ...video, images: [link("a.png")], other: { generationType: "extend" } } as VideoInput)).rejects.toThrow(/续拍只能连接 1 段视频/);
+  });
+
+  test("Muse 参考图原始大小合计超过 11 MiB 时不上传也不提交", async () => {
+    const { mockFetch, calls } = createMockFetch(() => jsonRes({}, 500));
+    const provider = await loadMediaProviderSource(zzaiSource, { apiKey: fakeApiKey }, undefined, mockFetch);
+    const half = { type: "binary" as const, data: new Uint8Array(6 * 1024 * 1024), mimeType: "image/png" };
+    for (const model of ["zhenzhen-video-muse2", "zhenzhen-video-muse"]) {
+      await expect(provider.generateVideo!({ model, prompt: "x", images: [half, half] })).rejects.toThrow(/11 MiB/);
+    }
+    expect(calls.length).toBe(0);
+  });
+
+  test("Muse Video 2 只有纯文字可以超过 30 秒，单图首帧也不行", async () => {
+    const base = { model: "zhenzhen-video-muse2", prompt: "海浪", duration: 45 };
+    expect((await submit(base as VideoInput)).duration).toBe(45);
+    await expect(submit({ ...base, videos: [link("v.mp4")] } as VideoInput)).rejects.toThrow(/4–30 秒/);
+    await expect(submit({ ...base, firstFrame: link("a.png"), mode: "singleImage" } as VideoInput)).rejects.toThrow(/4–30 秒/);
+  });
+
+  test("只接收部分素材类型的模型也把视频、音频引用写成对应类型", async () => {
+    const visual = { ...mixed, audios: undefined, prompt: "{{ref 1}}|{{ref 2}}|{{ref 3}}", referenceOrder: [mixed.referenceOrder[0], mixed.referenceOrder[1], mixed.referenceOrder[4]] };
+    for (const model of ["kling-v4-omni", "kling-v4-flash", "comfyui-h3-continue", "comfyui-h3-person-swap"]) {
+      expect((await submit({ ...visual, model } as VideoInput)).prompt).toBe("Video 1|Image 1|Image 2");
+    }
+    const sound = { images: mixed.images, audios: mixed.audios, prompt: "{{ref 1}}|{{ref 2}}|{{ref 3}}", referenceOrder: [mixed.referenceOrder[2], mixed.referenceOrder[1], mixed.referenceOrder[4]] };
+    for (const model of ["comfyui-h3-audio", "comfyui-h3-selflift-scene"]) {
+      expect((await submit({ ...sound, model } as VideoInput)).prompt).toBe("Audio 1|Image 1|Image 2");
+    }
+    const avatar = { images: [mixed.images[0]], audios: mixed.audios, prompt: "{{ref 1}}|{{ref 2}}", referenceOrder: [mixed.referenceOrder[2], mixed.referenceOrder[1]] };
+    for (const model of ["comfyui-h3-selflift-avatar", "heygen-avatar-6"]) {
+      expect((await submit({ ...avatar, model } as VideoInput)).prompt).toBe("Audio 1|Image 1");
+    }
+  });
+
+  test("引用标记后紧跟数字时留出空格，不会连成别的编号", async () => {
+    const prompt = "{{ref 2}}2个人";
+    expect((await submit({ ...mixed, prompt, model: "zhenzhen-video-muse2", mode: ["imageReference:20", "videoReference:1", "audioReference:1"] } as VideoInput)).prompt).toBe("@Image1 2个人");
+    const visual = { ...mixed, audios: undefined, prompt, referenceOrder: mixed.referenceOrder.slice(0, 2) };
+    expect((await submit({ ...visual, model: "kling-v4-omni" } as VideoInput)).prompt).toBe("Image 1 2个人");
+  });
+
+  test("magi-2-per-task 与 pixverse-v7 使用文档规定的引用写法", async () => {
+    expect((await submit({ ...mixed, model: "magi-2-per-task" } as VideoInput)).prompt).toBe("@Video1|@Image1|@Audio1|参考 4|@Image2");
+    expect((await submit({ ...mixed, model: "pixverse-v7", prompt: "{{ref 2}}走向{{ref 1}} 停下" } as VideoInput)).prompt).toBe("@image1 走向@video1 停下");
+  });
+});
