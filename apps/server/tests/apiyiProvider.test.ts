@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -14,7 +14,8 @@ const apiyiSource = readFileSync(apiyiSourcePath, "utf8");
 // 隔离副本中只复制不含 dreamina.ts 的供应商文件，避免触及用户真实 Dreamina 登录态。
 copyFileSync(apiyiSourcePath, join(testProvidersRoot, "media", "apiyi.ts"));
 
-const [{ validateMediaProviderSource, loadMediaProviderSource, listMediaProviders }, { listMediaModels }, { createApp }] = await Promise.all([
+const [{ default: conf }, { validateMediaProviderSource, loadMediaProviderSource, listMediaProviders }, { listMediaModels, generateMedia }, { createApp }] = await Promise.all([
+  import("../src/utils/conf"),
   import("../src/utils/media/provider"),
   import("../src/utils/media/generation"),
   import("../src/app"),
@@ -765,35 +766,62 @@ describe("API易 复核回归：Toonflow 只传 Base64 素材、文档禁止参�
     return JSON.parse(posts(calls)[0]!.body!) as { input: Record<string, any>; parameters: Record<string, any>; model: string };
   }
 
-  test("仅支持公网链接的素材类型不在模型能力中出现", () => {
-    for (const id of ["MiniMax-H3", "MiniMax-H3-768P", "MiniMax-H3-1080P", "MiniMax-H3-2K", "muse-video-2.0"]) expect(modesOf(id)).toEqual(["text"]);
-    for (const id of ["wan3.0-video", "wan3.0-video-prime"]) expect(refsOf(id)).toEqual(["imageReference:10"]);
-    for (const id of ["happywan", "happywan-prime"]) expect(refsOf(id)).toEqual(["imageReference:50", "audioReference:10"]);
-    expect(refsOf("oxygen-1.0")).toEqual(["imageReference:9"]);
-    expect(modesOf("wan2.7-i2v")).toEqual(["singleImage"]);
-    for (const { id } of models.filter(m => m.id.startsWith("doubao-seedance-"))) {
-      expect(refsOf(id).some(ref => ref.startsWith("audioReference"))).toBe(false);
-      expect(refsOf(id).some(ref => ref.startsWith("videoReference"))).toBe(true);
+  test("需公网链接的参考模式已按文档全部开放，Muse 标明参考视频未确认，readme 写明共享服务器与 24 小时过期", () => {
+    const meta = validateMediaProviderSource(apiyiSource);
+    expect(meta.readme).toContain("共享服务器");
+    expect(meta.readme).toContain("24 小时");
+    expect(meta.readme).toContain("未实测确认");
+
+    const muse = models.find(m => m.id === "muse-video-2.0")!;
+    expect(muse.label).toContain("参考视频未确认");
+    expect(muse.mode).toEqual(["text", "singleImage", "startEndRequired", "endFrameOptional", ["imageReference:20", "videoReference:5", "audioReference:5"]]);
+    expect(muse.durationResolutionMap).toEqual([{ duration: Array.from({ length: 27 }, (_, i) => i + 4), resolution: ["720p"] }]);
+
+    for (const id of ["MiniMax-H3", "MiniMax-H3-768P", "MiniMax-H3-1080P", "MiniMax-H3-2K"]) {
+      expect(modesOf(id)).toEqual(["text", "singleImage", "startEndRequired", "endFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]]);
+    }
+    for (const id of ["wan3.0-video", "wan3.0-video-prime"]) expect(refsOf(id)).toEqual(["imageReference:10", "videoReference:5", "audioReference:5"]);
+    for (const id of ["happywan", "happywan-prime"]) expect(refsOf(id)).toEqual(["imageReference:50", "videoReference:10", "audioReference:10"]);
+    expect(refsOf("oxygen-1.0")).toEqual(["imageReference:9", "videoReference:3", "audioReference:3"]);
+    expect(modesOf("wan2.7-i2v")).toEqual(["singleImage", ["imageReference:1", "audioReference:1"]]);
+    expect(modesOf("wan2.6-i2v")).toEqual(["singleImage"]);
+    expect(modesOf("happyhorse-1.1-i2v")).toEqual(["singleImage"]);
+    for (const id of ["doubao-seedance-2-6-261215", "doubao-seedance-2-6-flash-261215", "doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115"]) {
+      expect(refsOf(id)).toEqual(["imageReference:30", "videoReference:10", "audioReference:10"]);
+    }
+    for (const id of ["doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615"]) {
+      expect(refsOf(id)).toEqual(["imageReference:9", "videoReference:3", "audioReference:3"]);
     }
     // 参考生视频没有「只有首帧」的用法。
     for (const id of ["wan2.7-r2v", "wan2.6-r2v", "wan2.6-r2v-flash"]) expect(modesOf(id)).not.toContain("singleImage");
   });
 
-  test("Wan 2.x / HappyHorse / Seedance 的 Base64 图片与视频以 Data URI 发出", async () => {
+  test("HappyHorse / Seedance 图片以 Data URI 发出；文档要求公网链接的 Wan 2.x 素材与全部参考视频没有共享服务器时不提交", async () => {
     const image = `data:image/png;base64,${png}`;
-    const video = `data:video/mp4;base64,${png}`;
-    const i2v = await videoBody({ model: "wan2.7-i2v", prompt: "x", firstFrame: b64("image/png"), ratio: "9:16", duration: 5, resolution: "720P" });
+    const i2v = await videoBody({ model: "happyhorse-1.1-i2v", prompt: "x", firstFrame: b64("image/png"), ratio: "9:16", duration: 5, resolution: "720P" });
     expect(i2v.input.media).toEqual([{ type: "first_frame", url: image }]);
     expect(i2v.parameters.ratio).toBeUndefined();
-    const r2v = await videoBody({ model: "wan2.6-r2v", prompt: "x", images: [b64("image/png")], videos: [b64("video/mp4")], ratio: "9:16", duration: 5, resolution: "720P" });
-    expect(r2v.input.media).toEqual([{ type: "reference_image", url: image }, { type: "reference_video", url: video }]);
-    for (const model of ["wan2.7-videoedit", "happyhorse-1.0-video-edit"]) {
-      const edit = await videoBody({ model, prompt: "x", images: [b64("image/png")], videos: [b64("video/mp4")], ratio: "9:16", resolution: "720P" });
-      expect(edit.input.media[0]).toEqual({ type: "video", url: video });
-      expect(edit.parameters.duration).toBeUndefined();
-    }
-    const seedance = await videoBody({ model: "doubao-seedance-2-0-260128", prompt: "x", videos: [b64("video/mp4")], ratio: "9:16", duration: 5, resolution: "720p" });
-    expect((seedance as any).content[1].video_url.url).toBe(video);
+    const seedance = await videoBody({ model: "doubao-seedance-2-0-260128", prompt: "x", images: [b64("image/png")], ratio: "9:16", duration: 5, resolution: "720p" });
+    expect((seedance as any).content[1].image_url.url).toBe(image);
+    conf.set("settings", { ...conf.get("settings", {}), share: {} });
+    const { mockFetch, calls } = createMockFetch(() => jsonRes({ id: "never" }));
+    const provider = await loadMediaProviderSource(apiyiSource, { apiKey: fakeApiKey }, undefined, mockFetch);
+    for (const request of [
+      { model: "wan2.7-i2v", firstFrame: b64("image/png"), duration: 5 },
+      { model: "wan2.6-r2v", images: [b64("image/png")], duration: 5 },
+      { model: "wan2.7-videoedit", images: [b64("image/png")], videos: [b64("video/mp4")] },
+      { model: "happyhorse-1.0-video-edit", images: [b64("image/png")], videos: [b64("video/mp4")] },
+      { model: "doubao-seedance-2-0-260128", videos: [b64("video/mp4")], duration: 5 },
+    ]) await expect(provider.generateVideo!({ prompt: "x", resolution: "720P", ...request } as unknown as VideoRequest)).rejects.toThrow(/共享服务器/);
+    expect(calls).toEqual([]);
+  });
+
+  test("引用标记后紧跟数字时留出空格，不会连成别的编号", async () => {
+    const images = [b64("image/png"), b64("image/png", "b.png")];
+    const wan = await videoBody({ model: "wan3.0-video", prompt: "{{ref 1}}2个人，{{ref 2}}旁", images, duration: 5, resolution: "720P" });
+    expect(wan.input.prompt).toBe("图1 2个人，图2旁");
+    const seedance = await videoBody({ model: "doubao-seedance-2-0-260128", prompt: "{{ref 2}}2个人", images, duration: 5, resolution: "720p" });
+    expect((seedance as any).content[0].text).toBe("@图像2 2个人");
   });
 
   test("Wan 2.x 不支持尾帧时明确报错而不是静默忽略", async () => {
@@ -962,5 +990,411 @@ describe("API易 复核回归：Toonflow 只传 Base64 素材、文档禁止参�
     const error = await errorOf(() => provider.generateVideo!({ model: "grok-imagine-video", prompt: "x", duration: 4, resolution: "480p" }));
     expect(error.code).toBe("MEDIA_TASK_FAILED");
     expect(error.message).toContain("照常计费");
+  });
+});
+
+describe("API易 临时公网素材链接与混合媒体引用映射", () => {
+  const realFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const shareBase = "https://share.example.com";
+  const sharePassword = "mock-share-password";
+
+  const makePng = (tag: string) => Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]), Buffer.from("IHDR"), Buffer.from(tag.padEnd(12, "_"))]);
+  const makeMp4 = (tag: string) => Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from("ftypisom\0\0\0\0isom"), Buffer.from(tag.padEnd(12, "_"))]);
+  const makeWav = (tag: string) => Buffer.concat([Buffer.from("RIFF"), Buffer.from([36, 0, 0, 0]), Buffer.from("WAVEfmt "), Buffer.from(tag.padEnd(12, "_"))]);
+  const localImg = (tag: string) => ({ type: "base64" as const, data: makePng(tag).toString("base64"), mimeType: "image/png", name: `${tag}.png` });
+  const localVid = (tag: string) => ({ type: "base64" as const, data: makeMp4(tag).toString("base64"), mimeType: "video/mp4", name: `${tag}.mp4` });
+  const localAud = (tag: string) => ({ type: "base64" as const, data: makeWav(tag).toString("base64"), mimeType: "audio/wav", name: `${tag}.wav` });
+
+  beforeAll(() => {
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => originalSetTimeout(fn, 0, ...args)) as typeof setTimeout;
+  });
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+
+  function setupMockShare(options: { failOnPutIndex?: number; onEvent?: (ev: string) => void } = {}) {
+    conf.set("settings", {
+      ...conf.get("settings", {}),
+      share: { server: shareBase, password: sharePassword },
+    });
+    let putCount = 0;
+    const uploaded: { kind: string; hash: string; url: string }[] = [];
+    globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!url.startsWith(`${shareBase}/api/share/mediaLinks/`)) {
+        throw new Error(`Unexpected global fetch: ${url}`);
+      }
+      const parsed = new URL(url);
+      const kind = parsed.searchParams.get("kind") ?? "image";
+      const hash = parsed.searchParams.get("hash") ?? "";
+      if (parsed.pathname.endsWith("/find")) {
+        return jsonRes({ code: 200, data: { link: null } });
+      }
+      if (parsed.pathname.endsWith("/put")) {
+        putCount++;
+        options.onEvent?.(`upload:${kind}:${putCount}`);
+        if (options.failOnPutIndex && putCount === options.failOnPutIndex) {
+          return jsonRes({ code: 500, message: "disk error" }, 500);
+        }
+        const ext = kind === "video" ? "mp4" : kind === "audio" ? "wav" : "png";
+        const name = `${hash.slice(0, 48).padEnd(48, "0")}.${ext}`;
+        const publicUrl = `${shareBase}/api/share/media/${name}`;
+        uploaded.push({ kind, hash, url: publicUrl });
+        return jsonRes({ code: 200, data: { link: { name, mimeType: `${kind}/${ext}`, size: 32, expiresAt: Date.now() + 86_400_000 } } });
+      }
+      throw new Error(`Unexpected share path: ${parsed.pathname}`);
+    }, { preconnect: fetch.preconnect }) as typeof fetch;
+    return { uploaded, getPutCount: () => putCount };
+  }
+
+  test("Muse Video 2.0：多张本地图 + 1 段视频 + 5 段音频 + 已有 https 链接，先全部上传再提交，{{ref N}} 精准映射且 taskData 不含链接", async () => {
+    const timeline: string[] = [];
+    const { uploaded, getPutCount } = setupMockShare({ onEvent: ev => timeline.push(ev) });
+    const saved: ProviderTaskData[] = [];
+    let submittedBody: Record<string, unknown> | undefined;
+    let postCalls = 0;
+
+    const { mockFetch } = createMockFetch(req => {
+      if (req.method === "POST") {
+        postCalls++;
+        timeline.push("submit");
+        submittedBody = JSON.parse(req.body!) as Record<string, unknown>;
+        return jsonRes({ id: "muse_task_1", status: "queued" });
+      }
+      return jsonRes({ id: "muse_task_1", status: "completed", video_url: "https://cdn.apiyi.test/muse_out.mp4" });
+    });
+
+    const provider = await loadMediaProviderSource(apiyiSource, { apiKey: fakeApiKey }, undefined, mockFetch, undefined, async d => { saved.push(d); });
+    const existingHttps = "https://cdn.existing.example/keep-me.png";
+    const result = await provider.generateVideo!({
+      model: "muse-video-2.0",
+      prompt: "动作学 {{ref 1}}，主角 {{ref 3}} 和 {{ref 4}}，场景 {{ref 7}}，声音 {{ref 2}} {{ref 5}} {{ref 6}} {{ref 8}} {{ref 9}}",
+      images: [localImg("muse-i1"), { type: "url", url: existingHttps }, localImg("muse-i3")],
+      videos: [localVid("muse-v1")],
+      audios: [localAud("muse-a1"), localAud("muse-a2"), localAud("muse-a3"), localAud("muse-a4"), localAud("muse-a5")],
+      ratio: "21:9",
+      duration: 10,
+      referenceOrder: [
+        { type: "video", index: 0 },
+        { type: "audio", index: 0 },
+        { type: "image", index: 0 },
+        { type: "image", index: 1 },
+        { type: "audio", index: 1 },
+        { type: "audio", index: 2 },
+        { type: "image", index: 2 },
+        { type: "audio", index: 3 },
+        { type: "audio", index: 4 },
+      ],
+    } as unknown as VideoRequest);
+
+    expect(result).toEqual([{ mediaType: "video", type: "url", url: "https://cdn.apiyi.test/muse_out.mp4" }]);
+    expect(postCalls).toBe(1);
+    // 2 张本地图（第 2 张已是 https 原样复用）+ 1 段视频 + 5 段音频 = 8 次上传，且全部早于 submit
+    expect(getPutCount()).toBe(8);
+    expect(timeline.indexOf("submit")).toBe(8);
+
+    const refImages = submittedBody!.reference_images as string[];
+    const refVideos = submittedBody!.reference_videos as string[];
+    const refAudios = submittedBody!.reference_audios as string[];
+    expect(refImages.length).toBe(3);
+    expect(refImages[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/[0-9a-f]{48}\.png$/);
+    expect(refImages[1]).toBe(existingHttps);
+    expect(refImages[2]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/[0-9a-f]{48}\.png$/);
+    expect(refVideos.length).toBe(1);
+    expect(refVideos[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/[0-9a-f]{48}\.mp4$/);
+    expect(refAudios.length).toBe(5);
+    for (const u of refAudios) expect(u).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/[0-9a-f]{48}\.wav$/);
+    expect(JSON.stringify(submittedBody)).not.toContain("data:");
+    expect(submittedBody!.prompt).toBe("动作学 @Video1，主角 @Image1 和 @Image2，场景 @Image3，声音 @Audio1 @Audio2 @Audio3 @Audio4 @Audio5");
+    expect(submittedBody!.size).toBe("21:9");
+    expect(submittedBody!.seconds).toBe(10);
+
+    // 持久化恢复数据中绝不保存临时公网链接
+    expect(saved.length).toBe(1);
+    expect(JSON.stringify(saved)).not.toContain(shareBase);
+    expect(uploaded.length).toBe(8);
+
+    // 恢复任务不重新上传、不重复提交
+    const resumed = await provider.resumeTask!(saved[0]!);
+    expect(resumed).toEqual([{ mediaType: "video", type: "url", url: "https://cdn.apiyi.test/muse_out.mp4" }]);
+    expect(getPutCount()).toBe(8);
+    expect(postCalls).toBe(1);
+  });
+
+  test("上传失败或未配置共享服务器时不提交任何任务；参数非法时不触发上传", async () => {
+    let postCalls = 0;
+    const { mockFetch } = createMockFetch(() => {
+      postCalls++;
+      return jsonRes({ id: "should_not_submit" });
+    });
+    const provider = await loadMediaProviderSource(apiyiSource, { apiKey: fakeApiKey }, undefined, mockFetch);
+
+    // 1. 未配置共享服务器 -> 抛出清晰中文错误，0 提交
+    conf.set("settings", { ...conf.get("settings", {}), share: {} });
+    await expect(provider.generateVideo!({
+      model: "muse-video-2.0",
+      prompt: "test no share",
+      images: [localImg("no-share-1")],
+      duration: 4,
+    })).rejects.toThrow(/共享服务器/);
+    expect(postCalls).toBe(0);
+
+    // 2. 多素材上传到第 2 个失败 -> 抛错，0 提交
+    const shareFail = setupMockShare({ failOnPutIndex: 2 });
+    await expect(provider.generateVideo!({
+      model: "muse-video-2.0",
+      prompt: "test fail second",
+      images: [localImg("fail-i1"), localImg("fail-i2")],
+      duration: 4,
+    })).rejects.toThrow(/disk error/);
+    expect(shareFail.getPutCount()).toBe(2);
+    expect(postCalls).toBe(0);
+
+    // 3. 参数校验失败（时长超 30 秒）-> 先于上传报错，0 上传 0 提交
+    const shareUnused = setupMockShare();
+    await expect(provider.generateVideo!({
+      model: "muse-video-2.0",
+      prompt: "bad duration",
+      images: [localImg("bad-dur-1")],
+      duration: 31,
+    })).rejects.toThrow(/4–30/);
+    expect(shareUnused.getPutCount()).toBe(0);
+    expect(postCalls).toBe(0);
+  });
+
+  test("Base64 模型零上传；混合模态模型仅上传要求公网链接的素材且引用映射准确", async () => {
+    // 即使清空共享服务器设置，纯 Base64 用法仍全部成功且 0 次上传
+    conf.set("settings", { ...conf.get("settings", {}), share: {} });
+    const posted: { path: string; body: Record<string, unknown> }[] = [];
+    const { mockFetch } = createMockFetch(req => {
+      const path = new URL(req.url).pathname;
+      if (req.method === "POST") {
+        const body = req.isBlob ? { multipart: true } : JSON.parse(req.body!) as Record<string, unknown>;
+        posted.push({ path, body });
+        if (path.startsWith("/v1/images/")) return jsonRes({ data: [{ b64_json: makePng("out").toString("base64") }] });
+        if (path.includes("/seedance/")) return jsonRes({ id: "t_sd" });
+        if (path.includes("/hailuo")) return jsonRes({ task_id: "t_hl" });
+        if (path.includes("/wan/")) return jsonRes({ output: { task_id: "t_wan" } });
+        return jsonRes({ id: "t_vid", status: "queued" });
+      }
+      if (path.includes("/seedance/")) return jsonRes({ id: "t_sd", status: "succeeded", content: { video_url: "https://cdn.test/sd.mp4" } });
+      if (path.includes("/hailuo")) return jsonRes({ task: { id: "t_hl", status: "succeeded", content: { url: "https://cdn.test/hl.mp4" } } });
+      if (path.startsWith("/v1/tasks/")) return jsonRes({ task_id: "t_wan", status: "completed", result_url: "https://cdn.test/wan.mp4" });
+      return jsonRes({ id: "t_vid", status: "completed", video_url: "https://cdn.test/v.mp4" });
+    });
+
+    const provider = await loadMediaProviderSource(apiyiSource, { apiKey: fakeApiKey }, undefined, mockFetch);
+
+    // Base64 图像、Seedance 图、HappyWan 图+音频、Oxygen 图均不触碰共享服务器
+    await provider.generateImage!({ model: "flux-2-pro", prompt: "x", images: [localImg("b64-flux")], ratio: "16:9" });
+    await provider.generateVideo!({ model: "doubao-seedance-2-6-261215", prompt: "x", images: [localImg("b64-sd-i")], duration: 5, resolution: "720p" });
+    await provider.generateVideo!({ model: "happywan", prompt: "x", images: [localImg("b64-hw-i")], audios: [localAud("b64-hw-a")], duration: 5, resolution: "720P" });
+    await provider.generateVideo!({ model: "oxygen-1.0", prompt: "x", images: [localImg("b64-ox-i")], duration: 5, resolution: "480p" });
+    expect(posted.length).toBe(4);
+
+    // 现在启用共享服务器，验证各混合/全公网模型的按需上传与引用语法
+    const { getPutCount } = setupMockShare();
+
+    // 1. Seedance 2.6：图保留 Base64，视频+音频上传（+2）
+    await provider.generateVideo!({
+      model: "doubao-seedance-2-6-261215",
+      prompt: "听 {{ref 1}}，用 {{ref 2}} 和 {{ref 3}}",
+      images: [localImg("mix-sd-i")],
+      videos: [localVid("mix-sd-v")],
+      audios: [localAud("mix-sd-a")],
+      duration: 5,
+      resolution: "720p",
+      referenceOrder: [{ type: "audio", index: 0 }, { type: "video", index: 0 }, { type: "image", index: 0 }],
+    } as unknown as VideoRequest);
+    const sdContent = posted.at(-1)!.body.content as Record<string, any>[];
+    expect(sdContent[0].text).toBe("听 @音频1，用 @视频1 和 @图像1");
+    expect(sdContent[1].image_url.url).toMatch(/^data:image\/png;base64,/);
+    expect(sdContent[2].video_url.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect(sdContent[3].audio_url.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+    expect(getPutCount()).toBe(2);
+
+    // 2. Wan 3.0：图保留 Base64，视频+音频上传（+2 -> 4）
+    await provider.generateVideo!({
+      model: "wan3.0-video",
+      prompt: "看 {{ref 1}} 配 {{ref 2}} 图 {{ref 3}}",
+      images: [localImg("mix-w3-i")],
+      videos: [localVid("mix-w3-v")],
+      audios: [localAud("mix-w3-a")],
+      duration: 5,
+      resolution: "720P",
+      referenceOrder: [{ type: "video", index: 0 }, { type: "audio", index: 0 }, { type: "image", index: 0 }],
+    } as unknown as VideoRequest);
+    const w3Input = posted.at(-1)!.body.input as { prompt: string; media: { type: string; url: string }[] };
+    expect(w3Input.prompt).toBe("看 视频1 配 音频1 图 图1");
+    expect(w3Input.media[0]).toMatchObject({ type: "reference_image" });
+    expect(w3Input.media[0]!.url).toMatch(/^data:image\/png;base64,/);
+    expect(w3Input.media[1]!.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect(w3Input.media[2]!.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+    expect(getPutCount()).toBe(4);
+
+    // 3. HappyWan：图+音频保留 Base64，仅视频上传（+1 -> 5）
+    await provider.generateVideo!({
+      model: "happywan",
+      prompt: "参考 {{ref 1}}",
+      images: [localImg("mix-hw-i")],
+      videos: [localVid("mix-hw-v")],
+      audios: [localAud("mix-hw-a")],
+      duration: 5,
+      resolution: "720P",
+    });
+    const hwMedia = (posted.at(-1)!.body.input as { media: { type: string; url: string }[] }).media;
+    expect(hwMedia[0]!.url).toMatch(/^data:image\/png;base64,/);
+    expect(hwMedia[1]!.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect(hwMedia[2]!.url).toMatch(/^data:audio\/wav;base64,/);
+    expect(getPutCount()).toBe(5);
+
+    // 4. Wan 2.7 i2v：首帧与 driving_audio 都上传（+2 -> 7）
+    await provider.generateVideo!({
+      model: "wan2.7-i2v",
+      prompt: "对口型",
+      images: [localImg("mix-w27-i")],
+      audios: [localAud("mix-w27-a")],
+      duration: 5,
+      resolution: "720P",
+    });
+    const w27Media = (posted.at(-1)!.body.input as { media: { type: string; url: string }[] }).media;
+    expect(w27Media[0]).toMatchObject({ type: "first_frame" });
+    expect(w27Media[0]!.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.png$/);
+    expect(w27Media[1]).toMatchObject({ type: "driving_audio" });
+    expect(w27Media[1]!.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+    expect(getPutCount()).toBe(7);
+
+    // Wan 参考生视频与编辑的图、视频都上传，HappyHorse 图片可用 Base64（+5 -> 12）
+    const media = () => (posted.at(-1)!.body.input as { media: { type: string; url: string }[] }).media.map(item => `${item.type} ${item.url.slice(0, 5)}`);
+    await provider.generateVideo!({ model: "wan2.7-r2v", prompt: "x", images: [localImg("mix-r2v-i")], videos: [localVid("mix-r2v-v")], duration: 5, resolution: "720P" });
+    expect(media()).toEqual(["reference_image https", "reference_video https"]);
+    await provider.generateVideo!({ model: "happyhorse-1.0-video-edit", prompt: "x", images: [localImg("mix-r2v-i")], videos: [localVid("mix-hh-v")], resolution: "720P" });
+    expect(media()).toEqual(["video https", "reference_image data:"]);
+    await provider.generateVideo!({ model: "wan2.7-videoedit", prompt: "x", images: [localImg("mix-edit-i")], videos: [localVid("mix-hh-v")], resolution: "720P" });
+    expect(media()).toEqual(["video https", "reference_image https"]);
+    expect(getPutCount()).toBe(12);
+
+    // 5. MiniMax-H3 Pro：图/视频/音频全部上传（+3 -> 15），singleImage 发 first_frame（+1 -> 16）
+    await provider.generateVideo!({
+      model: "MiniMax-H3-1080P",
+      prompt: "{{ref 2}} 按 {{ref 1}} 动作随 {{ref 3}} 节奏",
+      images: [localImg("mix-h3-i")],
+      videos: [localVid("mix-h3-v")],
+      audios: [localAud("mix-h3-a")],
+      duration: 5,
+      referenceOrder: [{ type: "video", index: 0 }, { type: "image", index: 0 }, { type: "audio", index: 0 }],
+    } as unknown as VideoRequest);
+    const h3Content = posted.at(-1)!.body.content as Record<string, any>[];
+    expect(h3Content[0].text).toBe("<Picture 1> 按 <Video 1> 动作随 <Audio 1> 节奏");
+    expect(h3Content[1].image_url.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.png$/);
+    expect(h3Content[2].video_url.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect(h3Content[3].audio_url.url).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+    expect(getPutCount()).toBe(15);
+
+    await provider.generateVideo!({
+      model: "MiniMax-H3",
+      mode: "singleImage",
+      prompt: "首帧起舞",
+      images: [localImg("mix-h3-single")],
+      duration: 5,
+    });
+    const h3Single = posted.at(-1)!.body.content as Record<string, any>[];
+    expect(h3Single[1].role).toBe("first_frame");
+    expect(getPutCount()).toBe(16);
+
+    // 6. Oxygen 1.0：图保留 Base64，视频+音频上传（+2 -> 18）
+    await provider.generateVideo!({
+      model: "oxygen-1.0",
+      prompt: "{{ref 2}} with {{ref 1}} and {{ref 3}}",
+      images: [localImg("mix-ox-i")],
+      videos: [localVid("mix-ox-v")],
+      audios: [localAud("mix-ox-a")],
+      duration: 5,
+      resolution: "480p",
+      referenceOrder: [{ type: "video", index: 0 }, { type: "image", index: 0 }, { type: "audio", index: 0 }],
+    } as unknown as VideoRequest);
+    const oxBody = posted.at(-1)!.body;
+    expect(oxBody.prompt).toBe("Image 1 with Video 1 and Audio 1");
+    const oxEnv = JSON.parse(String(oxBody.input_reference)) as Record<string, string[]>;
+    expect(oxEnv.reference_images[0]).toMatch(/^data:image\/png;base64,/);
+    expect(oxEnv.reference_videos[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect(oxEnv.reference_audios[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+    expect(getPutCount()).toBe(18);
+  });
+
+  test("generation.ts 将 referenceOrder 传给 apiyi，混合媒体端到端生成指向正确且拦截越界引用", async () => {
+    const workspace = join(testDataDir, "workspace-gen");
+    mkdirSync(join(workspace, "assets"), { recursive: true });
+    writeFileSync(join(workspace, "assets/char.png"), makePng("gen-img"));
+    writeFileSync(join(workspace, "assets/move.mp4"), makeMp4("gen-vid"));
+    writeFileSync(join(workspace, "assets/voice.wav"), makeWav("gen-aud"));
+
+    conf.set("settings", {
+      ...conf.get("settings", {}),
+      share: { server: shareBase, password: sharePassword },
+      mediaProviderConfigs: { apiyi: { apiKey: fakeApiKey, baseUrl: "https://api.apiyi.com" } },
+    });
+
+    let capturedSubmit: Record<string, unknown> | undefined;
+    const outputVideo = makeMp4("gen-result-video");
+    globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (url.startsWith(`${shareBase}/api/share/mediaLinks/find`)) return jsonRes({ code: 200, data: { link: null } });
+      if (url.startsWith(`${shareBase}/api/share/mediaLinks/put`)) {
+        const kind = parsed.searchParams.get("kind") ?? "image";
+        const hash = parsed.searchParams.get("hash") ?? "";
+        const ext = kind === "video" ? "mp4" : kind === "audio" ? "wav" : "png";
+        const name = `${hash.slice(0, 48).padEnd(48, "0")}.${ext}`;
+        return jsonRes({ code: 200, data: { link: { name, mimeType: `${kind}/${ext}`, size: 32, expiresAt: Date.now() + 86_400_000 } } });
+      }
+      if (url === "https://api.apiyi.com/v1/videos" && (init?.method ?? "GET").toUpperCase() === "POST") {
+        capturedSubmit = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonRes({ id: "gen_muse_1", status: "queued" });
+      }
+      if (url === "https://api.apiyi.com/v1/videos/gen_muse_1") {
+        return jsonRes({ id: "gen_muse_1", status: "completed", video_url: "https://cdn.apiyi.test/gen_out.mp4" });
+      }
+      if (url === "https://cdn.apiyi.test/gen_out.mp4") {
+        return new Response(outputVideo, { status: 200, headers: { "Content-Type": "video/mp4" } });
+      }
+      throw new Error(`Unexpected fetch in generation e2e: ${url}`);
+    }, { preconnect: fetch.preconnect }) as typeof fetch;
+
+    const generated = await generateMedia(workspace, "video", {
+      providerId: "apiyi",
+      modelId: "muse-video-2.0",
+      prompt: "声音 {{ref 1}}，动作 {{ref 2}}，角色 {{ref 3}}",
+      images: [{ path: "assets/char.png", mimeType: "image/png" }],
+      videos: [{ path: "assets/move.mp4", mimeType: "video/mp4" }],
+      audios: [{ path: "assets/voice.wav", mimeType: "audio/wav" }],
+      referenceOrder: [
+        { type: "audio", index: 0 },
+        { type: "video", index: 0 },
+        { type: "image", index: 0 },
+      ],
+      duration: 6,
+      ratio: "16:9",
+      resolution: "720p",
+    });
+
+    expect(generated.length).toBe(1);
+    expect(capturedSubmit?.prompt).toBe("声音 @Audio1，动作 @Video1，角色 @Image1");
+    expect((capturedSubmit?.reference_images as string[])?.[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.png$/);
+    expect((capturedSubmit?.reference_videos as string[])?.[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.mp4$/);
+    expect((capturedSubmit?.reference_audios as string[])?.[0]).toMatch(/^https:\/\/share\.example\.com\/api\/share\/media\/.+\.wav$/);
+
+    // 越界引用标记应被 generation.ts 直接拦截
+    await expect(generateMedia(workspace, "video", {
+      providerId: "apiyi",
+      modelId: "muse-video-2.0",
+      prompt: "引用不存在 {{ref 9}}",
+      images: [{ path: "assets/char.png", mimeType: "image/png" }],
+      referenceOrder: [{ type: "image", index: 0 }],
+      duration: 4,
+      ratio: "16:9",
+    })).rejects.toThrow(/\{\{ref 9\}\}/);
   });
 });

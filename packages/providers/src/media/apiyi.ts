@@ -430,12 +430,21 @@ function toUrlOrDataUri(input: MediaInput): string {
   return `data:${decoded.mimeType};base64,${decoded.base64}`;
 }
 
-function requirePublicHttpsUrl(input: MediaInput, label: string, allowAsset = false): string {
+async function toPublicUrl(context: ProviderContext, input: MediaInput, allowAsset = false): Promise<string> {
   if (input.type === "url") {
     if (/^https:\/\//i.test(input.url)) return input.url;
     if (allowAsset && /^asset:\/\//i.test(input.url)) return input.url;
   }
-  throw new Error(`API易：${label}仅支持公网 HTTPS 直链（不支持本地二进制或 Base64）`);
+  if (typeof context.tool?.publicUrl !== "function") {
+    throw new Error("API易：当前版本不支持将本地素材生成临时公网链接，请更新 Toonflow 后重试");
+  }
+  return context.tool.publicUrl(input);
+}
+
+async function uploadPublicUrls(context: ProviderContext, items: MediaInput[], allowAsset = false): Promise<string[]> {
+  const urls: string[] = [];
+  for (const item of items) urls.push(await toPublicUrl(context, item, allowAsset));
+  return urls;
 }
 
 function parseWxH(size: string): { width: number; height: number } | null {
@@ -445,8 +454,10 @@ function parseWxH(size: string): { width: number; height: number } | null {
 }
 
 function cleanPrompt(prompt: unknown, style: RefStyle = "zh", counts: [number, number, number] = [0, 0, 0]): string {
-  return String(prompt ?? "").replace(/\{\{ref (\d+)\}\}/g, (_marker, value: string) => {
+  return String(prompt ?? "").replace(/\{\{ref (\d+)\}\}/g, (marker: string, value: string, offset: number, source: string) => {
     let index = Number(value);
+    // 后面紧跟字母数字时加空格，避免「图1」与「2个人」连成「图12个人」。
+    const gap = /^\w/.test(source.slice(offset + marker.length)) ? " " : "";
     const labels: [string, string, string] = style === "seedance"
       ? ["@图像", "@视频", "@音频"]
       : style === "hailuo"
@@ -459,15 +470,15 @@ function cleanPrompt(prompt: unknown, style: RefStyle = "zh", counts: [number, n
     for (let pos = 0; pos < 3; pos++) {
       if (counts[pos] > 0 && index <= counts[pos]) {
         if (style === "hailuo") return `<${labels[pos]} ${index}>`;
-        return `${labels[pos]}${index}`;
+        return `${labels[pos]}${index}${gap}`;
       }
       index -= counts[pos];
     }
     if (style === "hailuo") return `<Picture ${value}>`;
-    if (style === "muse") return `@Image${value}`;
-    if (style === "seedance") return `@图像${value}`;
-    if (style === "en") return `Image ${value}`;
-    return `图${value}`;
+    if (style === "muse") return `@Image${value}${gap}`;
+    if (style === "seedance") return `@图像${value}${gap}`;
+    if (style === "en") return `Image ${value}${gap}`;
+    return `图${value}${gap}`;
   }).trim();
 }
 
@@ -1188,12 +1199,12 @@ async function generateGrokImage(context: ProviderContext, request: ImageRequest
 
 // ---------- 视频模型请求构造 ----------
 
-function buildSeedanceVideo(request: ReferencedVideoRequest): {
+async function buildSeedanceVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
   headers: Record<string, string>;
-} {
+}> {
   const model = request.model;
   const spec = seedanceSpecs[model];
   if (!spec) throw new Error(`API易：不支持的 Seedance 模型 ${model}`);
@@ -1220,6 +1231,32 @@ function buildSeedanceVideo(request: ReferencedVideoRequest): {
     videos.length,
     audios.length,
   ]);
+  if (!prompt && !hasFrames && !hasRefs) throw new Error("API易：请提供提示词或参考素材");
+
+  const taskType = spec.isV25Plus && typeof other.omniTaskType === "string" && other.omniTaskType !== "auto"
+    ? other.omniTaskType
+    : undefined;
+  const resolution = (request.resolution ?? "720p").toLowerCase();
+  if (!spec.resolutions.includes(resolution)) {
+    throw new Error(`API易：${model} 不支持分辨率 ${request.resolution}，可选：${spec.resolutions.join(" / ")}`);
+  }
+  let duration: number | undefined;
+  if (taskType !== "edit") {
+    if (request.duration !== undefined) {
+      const sec = Math.round(request.duration);
+      if (sec !== -1 && (sec < spec.minSec || sec > spec.maxSec)) {
+        throw new Error(`API易：${model} 时长须为 ${spec.minSec}–${spec.maxSec} 秒整数`);
+      }
+      duration = sec;
+    } else {
+      duration = 5;
+    }
+  }
+
+  // 文档：参考视频内联 Base64 最容易让提交超时（无法判断是否已受理），须用公网链接。
+  const videoUrls = await uploadPublicUrls(context, videos, true);
+  const audioUrls = await uploadPublicUrls(context, audios, true);
+
   const content: Input[] = [];
   if (prompt) content.push({ type: "text", text: prompt });
   if (request.firstFrame) {
@@ -1231,20 +1268,11 @@ function buildSeedanceVideo(request: ReferencedVideoRequest): {
   for (const img of images) {
     content.push({ type: "image_url", image_url: { url: toUrlOrDataUri(img) }, role: "reference_image" });
   }
-  for (const vid of videos) {
-    content.push({ type: "video_url", video_url: { url: toUrlOrDataUri(vid) }, role: "reference_video" });
+  for (const url of videoUrls) {
+    content.push({ type: "video_url", video_url: { url }, role: "reference_video" });
   }
-  for (const aud of audios) {
-    content.push({ type: "audio_url", audio_url: { url: requirePublicHttpsUrl(aud, "Seedance 参考音频", true) }, role: "reference_audio" });
-  }
-  if (!content.length) throw new Error("API易：请提供提示词或参考素材");
-
-  const taskType = spec.isV25Plus && typeof other.omniTaskType === "string" && other.omniTaskType !== "auto"
-    ? other.omniTaskType
-    : undefined;
-  const resolution = (request.resolution ?? "720p").toLowerCase();
-  if (!spec.resolutions.includes(resolution)) {
-    throw new Error(`API易：${model} 不支持分辨率 ${request.resolution}，可选：${spec.resolutions.join(" / ")}`);
+  for (const url of audioUrls) {
+    content.push({ type: "audio_url", audio_url: { url }, role: "reference_audio" });
   }
 
   const body: Input = { model, content, resolution };
@@ -1261,15 +1289,7 @@ function buildSeedanceVideo(request: ReferencedVideoRequest): {
       const allowedRatios = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"];
       if (allowedRatios.includes(request.ratio)) body.ratio = request.ratio;
     }
-    if (request.duration !== undefined) {
-      const sec = Math.round(request.duration);
-      if (sec !== -1 && (sec < spec.minSec || sec > spec.maxSec)) {
-        throw new Error(`API易：${model} 时长须为 ${spec.minSec}–${spec.maxSec} 秒整数`);
-      }
-      body.duration = sec;
-    } else {
-      body.duration = 5;
-    }
+    body.duration = duration;
   }
 
   if (typeof request.generateAudio === "boolean") body.generate_audio = request.generateAudio;
@@ -1288,11 +1308,11 @@ function buildSeedanceVideo(request: ReferencedVideoRequest): {
   };
 }
 
-function buildWan3OrHappyWanVideo(request: ReferencedVideoRequest): {
+async function buildWan3OrHappyWanVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
-} {
+}> {
   const model = request.model;
   const isHappyWan = model === "happywan" || model === "happywan-prime";
   const other = request.other ?? {};
@@ -1325,17 +1345,24 @@ function buildWan3OrHappyWanVideo(request: ReferencedVideoRequest): {
     throw new Error(`API易：${model} 提示词长度不能超过 ${maxPromptLen} 字符`);
   }
 
+  const resolution = (request.resolution ?? "720P").toUpperCase();
+  if (!["480P", "720P", "1080P"].includes(resolution)) {
+    throw new Error(`API易：${model} 仅支持 480P / 720P / 1080P 分辨率`);
+  }
+  const sec = request.duration !== undefined ? Math.round(request.duration) : 5;
+  if (sec !== -1 && (sec < 2 || sec > maxDuration)) {
+    throw new Error(`API易：${model} 时长须为 2–${maxDuration} 秒整数`);
+  }
+
+  const videoUrls = await uploadPublicUrls(context, videos);
+  const audioUrls = isHappyWan ? audios.map(aud => toUrlOrDataUri(aud)) : await uploadPublicUrls(context, audios);
+
   const media: Input[] = [];
   if (request.firstFrame) media.push({ type: "first_frame", url: toUrlOrDataUri(request.firstFrame) });
   if (request.lastFrame) media.push({ type: "last_frame", url: toUrlOrDataUri(request.lastFrame) });
   for (const img of images) media.push({ type: "reference_image", url: toUrlOrDataUri(img) });
-  for (const vid of videos) media.push({ type: "reference_video", url: requirePublicHttpsUrl(vid, `${model} 参考视频`) });
-  for (const aud of audios) {
-    media.push({
-      type: "reference_audio",
-      url: isHappyWan ? toUrlOrDataUri(aud) : requirePublicHttpsUrl(aud, `${model} 参考音频`),
-    });
-  }
+  for (const url of videoUrls) media.push({ type: "reference_video", url });
+  for (const url of audioUrls) media.push({ type: "reference_audio", url });
 
   const input: Input = { prompt };
   // 文档：HappyWan 传 negative_prompt / prompt_extend / seed 会返回 400。
@@ -1344,10 +1371,6 @@ function buildWan3OrHappyWanVideo(request: ReferencedVideoRequest): {
   }
   if (media.length) input.media = media;
 
-  const resolution = (request.resolution ?? "720P").toUpperCase();
-  if (!["480P", "720P", "1080P"].includes(resolution)) {
-    throw new Error(`API易：${model} 仅支持 480P / 720P / 1080P 分辨率`);
-  }
   const parameters: Input = { resolution };
 
   if (!hasFrames && request.ratio) {
@@ -1355,10 +1378,6 @@ function buildWan3OrHappyWanVideo(request: ReferencedVideoRequest): {
       ? ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
       : ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4"];
     if (allowedRatios.includes(request.ratio)) parameters.ratio = request.ratio;
-  }
-  const sec = request.duration !== undefined ? Math.round(request.duration) : 5;
-  if (sec !== -1 && (sec < 2 || sec > maxDuration)) {
-    throw new Error(`API易：${model} 时长须为 2–${maxDuration} 秒整数`);
   }
   parameters.duration = sec;
 
@@ -1379,12 +1398,12 @@ function buildWan3OrHappyWanVideo(request: ReferencedVideoRequest): {
   };
 }
 
-function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
+async function buildWan27OrHappyHorseVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
   headers: Record<string, string>;
-} {
+}> {
   const model = request.model;
   const isHappyHorse = model.startsWith("happyhorse-");
   const isT2v = model.endsWith("-t2v");
@@ -1406,7 +1425,23 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
 
   if (request.lastFrame) throw new Error(`API易：${model} 不支持尾帧图`);
 
+  const resolution = (request.resolution ?? "720P").toUpperCase();
+  if (!["720P", "1080P"].includes(resolution)) {
+    throw new Error(`API易：${model} 仅支持 720P / 1080P 分辨率`);
+  }
+  let duration: number | undefined;
+  if (!isEdit) {
+    const maxSec = !isHappyHorse && isR2v && videos.length > 0 ? 10 : 15;
+    const sec = request.duration !== undefined ? Math.round(request.duration) : 5;
+    if (sec < 2 || sec > maxSec) {
+      throw new Error(`API易：${model} 时长须为 2–${maxSec} 秒整数`);
+    }
+    duration = sec;
+  }
+
   const media: Input[] = [];
+  // 文档：Wan 2.x 的素材只接受公网链接；HappyHorse 的图片也支持 Base64，视频不要转 Base64。
+  const imageUrl = async (input: MediaInput) => isHappyHorse ? toUrlOrDataUri(input) : toPublicUrl(context, input);
 
   if (isT2v) {
     if (request.firstFrame || images.length || videos.length || audios.length) {
@@ -1415,12 +1450,14 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
   } else if (isI2v) {
     const first = request.firstFrame ?? images[0];
     if (!first) throw new Error(`API易：${model} 必须提供 1 张首帧图`);
+    if (images.length > (request.firstFrame ? 0 : 1)) throw new Error(`API易：${model} 仅支持 1 张首帧图`);
     if (videos.length) throw new Error(`API易：${model} 不支持参考视频输入`);
-    media.push({ type: "first_frame", url: toUrlOrDataUri(first) });
-    if (audios.length) {
-      if (model !== "wan2.7-i2v") throw new Error(`API易：${model} 不支持 driving_audio 音频驱动，请使用 wan2.7-i2v`);
-      media.push({ type: "driving_audio", url: requirePublicHttpsUrl(audios[0], `${model} 驱动音频`) });
+    if (audios.length > 1) throw new Error(`API易：${model} 最多支持 1 段驱动音频`);
+    if (audios.length && model !== "wan2.7-i2v") {
+      throw new Error(`API易：${model} 不支持 driving_audio 音频驱动，请使用 wan2.7-i2v`);
     }
+    media.push({ type: "first_frame", url: await imageUrl(first) });
+    if (audios.length) media.push({ type: "driving_audio", url: await toPublicUrl(context, audios[0]) });
   } else if (isR2v) {
     if (isHappyHorse) {
       if (videos.length || audios.length) throw new Error("API易：happyhorse-1.1-r2v 仅支持 1–9 张参考图，不支持视频或音频输入");
@@ -1431,15 +1468,15 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
       if (audios.length) throw new Error(`API易：${model} 不支持独立音频输入`);
       if (images.length + videos.length === 0) throw new Error(`API易：${model} 需要至少 1 个参考图或参考视频`);
       if (images.length + videos.length > 5) throw new Error(`API易：${model} 参考图与参考视频合计最多 5 个`);
-      if (request.firstFrame) media.push({ type: "first_frame", url: toUrlOrDataUri(request.firstFrame) });
-      for (const img of images) media.push({ type: "reference_image", url: toUrlOrDataUri(img) });
-      for (const vid of videos) media.push({ type: "reference_video", url: toUrlOrDataUri(vid) });
+      if (request.firstFrame) media.push({ type: "first_frame", url: await imageUrl(request.firstFrame) });
+      for (const img of images) media.push({ type: "reference_image", url: await imageUrl(img) });
+      for (const vid of videos) media.push({ type: "reference_video", url: await toPublicUrl(context, vid) });
     }
   } else if (isEdit) {
     if (videos.length !== 1) throw new Error(`API易：${model} 必须传入 1 段待编辑视频`);
     if (images.length < 1 || images.length > 5) throw new Error(`API易：${model} 必须传入 1–5 张参考图`);
-    media.push({ type: "video", url: toUrlOrDataUri(videos[0]) });
-    for (const img of images) media.push({ type: "reference_image", url: toUrlOrDataUri(img) });
+    media.push({ type: "video", url: await toPublicUrl(context, videos[0]) });
+    for (const img of images) media.push({ type: "reference_image", url: await imageUrl(img) });
   }
 
   const input: Input = { prompt };
@@ -1448,10 +1485,6 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
     input.negative_prompt = other.negativePrompt.trim();
   }
 
-  const resolution = (request.resolution ?? "720P").toUpperCase();
-  if (!["720P", "1080P"].includes(resolution)) {
-    throw new Error(`API易：${model} 仅支持 720P / 1080P 分辨率`);
-  }
   const parameters: Input = { resolution };
 
   // 文档红线：HappyHorse 全系与 Wan i2v / videoedit 不发 ratio；视频编辑不发 duration
@@ -1459,14 +1492,7 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
     const allowedRatios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
     if (allowedRatios.includes(request.ratio)) parameters.ratio = request.ratio;
   }
-  if (!isEdit) {
-    const maxSec = !isHappyHorse && isR2v && videos.length > 0 ? 10 : 15;
-    const sec = request.duration !== undefined ? Math.round(request.duration) : 5;
-    if (sec < 2 || sec > maxSec) {
-      throw new Error(`API易：${model} 时长须为 2–${maxSec} 秒整数`);
-    }
-    parameters.duration = sec;
-  }
+  if (!isEdit && duration !== undefined) parameters.duration = duration;
   if (typeof other.promptExtend === "boolean") parameters.prompt_extend = other.promptExtend;
   if (typeof request.watermark === "boolean") parameters.watermark = request.watermark;
   if (other.seed !== undefined && other.seed !== "" && Number.isInteger(Number(other.seed))) {
@@ -1481,12 +1507,12 @@ function buildWan27OrHappyHorseVideo(request: ReferencedVideoRequest): {
   };
 }
 
-function buildHailuoVideo(request: ReferencedVideoRequest): {
+async function buildHailuoVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
   maxWaitMs: number;
-} {
+}> {
   const model = request.model;
   const isPro = model in hailuoProResolutions;
   const fixedRes = isPro ? hailuoProResolutions[model] : "768P";
@@ -1519,25 +1545,25 @@ function buildHailuoVideo(request: ReferencedVideoRequest): {
     throw new Error(`API易：${model} 提示词必填且长度须在 1–7000 字符`);
   }
 
-  const content: Input[] = [{ type: "text", text: prompt }];
-  if (request.firstFrame) {
-    content.push({ type: "image_url", image_url: { url: requirePublicHttpsUrl(request.firstFrame, `${model} 首帧图`) }, role: "first_frame" });
-  }
-  if (request.lastFrame) {
-    content.push({ type: "image_url", image_url: { url: requirePublicHttpsUrl(request.lastFrame, `${model} 尾帧图`) }, role: "last_frame" });
-  }
-  for (const img of images) {
-    content.push({ type: "image_url", image_url: { url: requirePublicHttpsUrl(img, `${model} 参考图`) }, role: "reference_image" });
-  }
-  for (const vid of videos) {
-    content.push({ type: "video_url", video_url: { url: requirePublicHttpsUrl(vid, `${model} 参考视频`) }, role: "reference_video" });
-  }
-  for (const aud of audios) {
-    content.push({ type: "audio_url", audio_url: { url: requirePublicHttpsUrl(aud, `${model} 参考音频`) }, role: "reference_audio" });
-  }
-
   const duration = request.duration !== undefined ? Math.round(request.duration) : 5;
   if (duration < 4 || duration > 15) throw new Error(`API易：${model} 时长须为 4–15 秒整数`);
+
+  const singleFirst = !hasFrames && request.mode === "singleImage" && images.length === 1 && videos.length === 0 && audios.length === 0;
+  const firstFrameInput = request.firstFrame ?? (singleFirst ? images[0] : undefined);
+  const refImageInputs = singleFirst ? [] : images;
+
+  const firstFrameUrl = firstFrameInput ? await toPublicUrl(context, firstFrameInput) : undefined;
+  const lastFrameUrl = request.lastFrame ? await toPublicUrl(context, request.lastFrame) : undefined;
+  const refImageUrls = await uploadPublicUrls(context, refImageInputs);
+  const videoUrls = await uploadPublicUrls(context, videos);
+  const audioUrls = await uploadPublicUrls(context, audios);
+
+  const content: Input[] = [{ type: "text", text: prompt }];
+  if (firstFrameUrl) content.push({ type: "image_url", image_url: { url: firstFrameUrl }, role: "first_frame" });
+  if (lastFrameUrl) content.push({ type: "image_url", image_url: { url: lastFrameUrl }, role: "last_frame" });
+  for (const url of refImageUrls) content.push({ type: "image_url", image_url: { url }, role: "reference_image" });
+  for (const url of videoUrls) content.push({ type: "video_url", video_url: { url }, role: "reference_video" });
+  for (const url of audioUrls) content.push({ type: "audio_url", audio_url: { url }, role: "reference_audio" });
 
   const hasVisual = hasFrames || images.length > 0 || videos.length > 0;
   const fixedRatios = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
@@ -1567,11 +1593,11 @@ function buildHailuoVideo(request: ReferencedVideoRequest): {
   };
 }
 
-function buildMuseVideo(request: ReferencedVideoRequest): {
+async function buildMuseVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
-} {
+}> {
   const other = request.other ?? {};
   const extra = parseExtraInput(other);
   const allImages = [
@@ -1591,12 +1617,16 @@ function buildMuseVideo(request: ReferencedVideoRequest): {
   const seconds = request.duration !== undefined ? Math.round(request.duration) : 4;
   if (seconds < 4 || seconds > 30) throw new Error("API易：muse-video-2.0 时长须为 4–30 秒整数");
 
+  const imageUrls = await uploadPublicUrls(context, allImages);
+  const videoUrls = await uploadPublicUrls(context, videos);
+  const audioUrls = await uploadPublicUrls(context, audios);
+
   const allowedRatios = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
   const size = request.ratio && allowedRatios.includes(request.ratio) ? request.ratio : "16:9";
   const body: Input = { model: "muse-video-2.0", prompt, seconds, size };
-  if (allImages.length) body.reference_images = allImages.map(img => requirePublicHttpsUrl(img, "muse-video-2.0 参考图"));
-  if (videos.length) body.reference_videos = videos.map(vid => requirePublicHttpsUrl(vid, "muse-video-2.0 参考视频"));
-  if (audios.length) body.reference_audios = audios.map(aud => requirePublicHttpsUrl(aud, "muse-video-2.0 参考音频"));
+  if (imageUrls.length) body.reference_images = imageUrls;
+  if (videoUrls.length) body.reference_videos = videoUrls;
+  if (audioUrls.length) body.reference_audios = audioUrls;
   if (typeof other.previousVideo === "string" && other.previousVideo.trim()) {
     body.previous_video = other.previousVideo.trim();
   }
@@ -1612,11 +1642,11 @@ function buildMuseVideo(request: ReferencedVideoRequest): {
   };
 }
 
-function buildOxygenVideo(request: ReferencedVideoRequest): {
+async function buildOxygenVideo(context: ProviderContext, request: ReferencedVideoRequest): Promise<{
   endpointKind: EndpointKind;
   path: string;
   body: Input;
-} {
+}> {
   const other = request.other ?? {};
   const extra = parseExtraInput(other);
   const images = request.images ?? [];
@@ -1651,6 +1681,9 @@ function buildOxygenVideo(request: ReferencedVideoRequest): {
     ? (ratio === "9:16" ? "1024x1792" : "1792x1024")
     : (ratio === "9:16" ? "720x1280" : "1280x720");
 
+  const videoUrls = hasRefs ? await uploadPublicUrls(context, videos) : [];
+  const audioUrls = hasRefs ? await uploadPublicUrls(context, audios) : [];
+
   const envelope: Input = {};
   if (request.firstFrame && request.lastFrame) {
     envelope.images = [toUrlOrDataUri(request.firstFrame)];
@@ -1659,8 +1692,8 @@ function buildOxygenVideo(request: ReferencedVideoRequest): {
     envelope.last_image = toUrlOrDataUri(request.lastFrame);
   } else if (hasRefs) {
     if (images.length) envelope.reference_images = images.map(img => toUrlOrDataUri(img));
-    if (videos.length) envelope.reference_videos = videos.map(vid => requirePublicHttpsUrl(vid, "oxygen-1.0 参考视频"));
-    if (audios.length) envelope.reference_audios = audios.map(aud => requirePublicHttpsUrl(aud, "oxygen-1.0 参考音频"));
+    if (videoUrls.length) envelope.reference_videos = videoUrls;
+    if (audioUrls.length) envelope.reference_audios = audioUrls;
   }
   if (!hasFrames && ratio === "1:1") envelope.aspect_ratio = "1:1";
   if (resolution === "768p" && Object.keys(envelope).length > 0) envelope.resolution = "768p";
@@ -2020,7 +2053,7 @@ export default {
   - Anthropic 原生协议：\`https://api.apiyi.com\`（不要加 \`/v1\`）
   - Gemini 原生协议：\`https://api.apiyi.com\`（\`api_version: v1beta\`）
 - **链接有效期**：FLUX 图片链接仅约 **10 分钟**有效；Seedream / Nano Banana 3 异步 / Seedance / Wan / HappyWan / HappyHorse / Oxygen 视频链接约 **24 小时**有效；Toonflow 会在生成完成后自动保存至工作区。
-- **参考素材限制**：Toonflow 以 Base64 发送工作区素材。按文档只接受公网链接的用法没有提供：MiniMax-H3 全系与 Muse Video 2.0 仅文生视频；Wan 3.0 / Oxygen 不提供视频与音频参考；HappyWan 不提供视频参考；Seedance 不提供音频参考，参考视频宜小（大文件会明显拖慢提交）。
+- **参考素材与临时链接**：支持 Base64 的素材（多数图像模型，以及 Seedance / Wan 3.0 / Oxygen / HappyHorse 图片、HappyWan 图片/音频）继续直接以 Base64 提交；仅接受公网链接的参考素材（Muse Video 2.0 全部参考素材、MiniMax-H3 全系图片/视频/音频、Seedance / Wan 3.0 / Oxygen 参考视频与音频、HappyWan 参考视频、HappyHorse 待编辑视频、Wan 2.x 全部素材）会上传到你在「设置 › 工作区与共享」填写的自有共享服务器，生成临时公网 HTTPS 链接，链接 **24 小时后自动过期删除**（已是公网 HTTPS 链接的素材直接使用）。注：\`muse-video-2.0\` 的参考视频功能文档有记载但尚未实测确认。
 - **Grok Imagine 图像**：1.5k 与 3:2 / 2:3 仅 \`GrokOfficial\` 分组可用；参考图编辑仅 \`Grok_imagine_Reverse\` 分组可用。
 - **FLUX**：文生图按「尺寸」出图，带参考图时按「比例」出图。
 - **未纳入项说明**：
@@ -2086,22 +2119,22 @@ export default {
     {"id":"grok-imagine-image-quality","label":"grok-imagine-image-quality（需申请 Grok 分组）","type":"image","mode":["text","singleImage","multiReference"],"imageSizes":["1k","1.5k","2k"],"imageRatios":["1:1","16:9","9:16","4:3","3:4","3:2","2:3"],"rules":[{"type":"select","field":"responseFormat","title":"返回格式","value":"url","options":[{"label":"url","value":"url"},{"label":"b64_json","value":"b64_json"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"grok-imagine-image-2.0","label":"grok-imagine-image-2.0（需申请 GrokOfficial 分组）","type":"image","mode":["text"],"imageSizes":["1k","1.5k","2k"],"imageRatios":["1:1","16:9","9:16","4:3","3:4","3:2","2:3"],"rules":[{"type":"select","field":"quality","title":"画质（quality）","value":"low","options":[{"label":"low","value":"low"},{"label":"medium","value":"medium"}]},{"type":"select","field":"responseFormat","title":"返回格式","value":"url","options":[{"label":"url","value":"url"},{"label":"b64_json","value":"b64_json"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Seedance（7，需 SeeDance2 分组）----
-    {"id":"doubao-seedance-2-6-261215","label":"doubao-seedance-2-6-261215（Seedance 2.6）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["720p","1080p","4k"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-6-flash-261215","label":"doubao-seedance-2-6-flash-261215（Seedance 2.6 Flash）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p","1080p"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-5-260628","label":"doubao-seedance-2-5-260628（Seedance 2.5）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p","1080p","4k"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-5-flash-261115","label":"doubao-seedance-2-5-flash-261115（Seedance 2.5 Flash）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-0-260128","label":"doubao-seedance-2-0-260128（Seedance 2.0）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p","1080p","4k"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-0-fast-260128","label":"doubao-seedance-2-0-fast-260128（Seedance 2.0 Fast）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"doubao-seedance-2-0-mini-260615","label":"doubao-seedance-2-0-mini-260615（Seedance 2.0 Mini）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-6-261215","label":"doubao-seedance-2-6-261215（Seedance 2.6）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["720p","1080p","4k"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-6-flash-261215","label":"doubao-seedance-2-6-flash-261215（Seedance 2.6 Flash）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p","1080p"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-5-260628","label":"doubao-seedance-2-5-260628（Seedance 2.5）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p","1080p","4k"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-5-flash-261115","label":"doubao-seedance-2-5-flash-261115（Seedance 2.5 Flash）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:30","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480p","720p"]}],"rules":[{"type":"select","field":"omniTaskType","title":"全模态任务类型","value":"auto","options":[{"label":"自动（auto）","value":"auto"},{"label":"视频编辑（edit）","value":"edit"},{"label":"视频延长（extend）","value":"extend"}]},{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-0-260128","label":"doubao-seedance-2-0-260128（Seedance 2.0）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p","1080p","4k"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-0-fast-260128","label":"doubao-seedance-2-0-fast-260128（Seedance 2.0 Fast）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"doubao-seedance-2-0-mini-260615","label":"doubao-seedance-2-0-mini-260615（Seedance 2.0 Mini）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":"optional","durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Wan 3.0（2，需 Wan&HappyHorse 分组）----
-    {"id":"wan3.0-video","label":"wan3.0-video（通义万相 3.0）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词（prompt_extend）","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"wan3.0-video-prime","label":"wan3.0-video-prime（通义万相 3.0 优速版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词（prompt_extend）","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"wan3.0-video","label":"wan3.0-video（通义万相 3.0）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:10","videoReference:5","audioReference:5"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词（prompt_extend）","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"wan3.0-video-prime","label":"wan3.0-video-prime（通义万相 3.0 优速版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:10","videoReference:5","audioReference:5"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词（prompt_extend）","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：HappyWan / Wan 4.0（2，需 Wan&HappyHorse 分组）----
-    {"id":"happywan","label":"happywan（Wan 4.0 标准版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:50","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"happywan-prime","label":"happywan-prime（Wan 4.0 优速版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:50","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"happywan","label":"happywan（Wan 4.0 标准版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:50","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"happywan-prime","label":"happywan-prime（Wan 4.0 优速版）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:50","videoReference:10","audioReference:10"]],"audio":"optional","durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45],"resolution":["480P","720P","1080P"]}],"rules":[{"type":"select","field":"outputFormat","title":"输出格式","value":"mp4","options":[{"label":"mp4","value":"mp4"},{"label":"mov","value":"mov"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Wan 2.7 & 2.6（8，需 Wan&HappyHorse 分组）----
     {"id":"wan2.7-t2v","label":"wan2.7-t2v","type":"video","mode":["text"],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"wan2.7-i2v","label":"wan2.7-i2v","type":"video","mode":["singleImage"],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"wan2.7-i2v","label":"wan2.7-i2v","type":"video","mode":["singleImage",["imageReference:1","audioReference:1"]],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"wan2.7-r2v","label":"wan2.7-r2v","type":"video","mode":[["imageReference:5","videoReference:5"]],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"wan2.7-videoedit","label":"wan2.7-videoedit","type":"video","mode":[["imageReference:5","videoReference:1"]],"durationResolutionMap":[{"duration":[],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"wan2.6-t2v","label":"wan2.6-t2v","type":"video","mode":["text"],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选，≤500 字符"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
@@ -2114,14 +2147,14 @@ export default {
     {"id":"happyhorse-1.1-r2v","label":"happyhorse-1.1-r2v","type":"video","mode":[["imageReference:9"]],"durationResolutionMap":[{"duration":[2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"happyhorse-1.0-video-edit","label":"happyhorse-1.0-video-edit","type":"video","mode":[["imageReference:5","videoReference:1"]],"durationResolutionMap":[{"duration":[],"resolution":["720P","1080P"]}],"rules":[{"type":"switch","field":"promptExtend","title":"智能改写提示词","value":true},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：MiniMax-H3 & Pro（4）----
-    {"id":"MiniMax-H3","label":"MiniMax-H3（768P 自部署）","type":"video","mode":["text"],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["768P"]}],"rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"MiniMax-H3-768P","label":"MiniMax-H3-768P（Pro 高性能）","type":"video","mode":["text"],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["768P"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"MiniMax-H3-1080P","label":"MiniMax-H3-1080P（Pro 高性能）","type":"video","mode":["text"],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["1080P"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
-    {"id":"MiniMax-H3-2K","label":"MiniMax-H3-2K（Pro 高性能）","type":"video","mode":["text"],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["2K"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"MiniMax-H3","label":"MiniMax-H3（768P 自部署）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["768P"]}],"rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"MiniMax-H3-768P","label":"MiniMax-H3-768P（Pro 高性能）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["768P"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"MiniMax-H3-1080P","label":"MiniMax-H3-1080P（Pro 高性能）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["1080P"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"MiniMax-H3-2K","label":"MiniMax-H3-2K（Pro 高性能）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["2K"]}],"rules":[{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"0–2147483647"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Muse Video 2.0（1）----
-    {"id":"muse-video-2.0","label":"muse-video-2.0","type":"video","mode":["text"],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["720p"]}],"rules":[{"type":"switch","field":"muteVoice","title":"去除人物配音保留环境音（mute_voice）","value":false},{"type":"input","field":"cameraMotion","title":"运镜指令（camera_motion）","value":"","props":{"placeholder":"如 pan_left / zoom_in / orbit / tracking_shot / static"}},{"type":"input","field":"previousVideo","title":"续写源视频 URL（previous_video）","value":"","props":{"placeholder":"可选公网 HTTPS 视频链接"}},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"muse-video-2.0","label":"muse-video-2.0（参考视频未确认）","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:20","videoReference:5","audioReference:5"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolution":["720p"]}],"rules":[{"type":"switch","field":"muteVoice","title":"去除人物配音保留环境音（mute_voice）","value":false},{"type":"input","field":"cameraMotion","title":"运镜指令（camera_motion）","value":"","props":{"placeholder":"如 pan_left / zoom_in / orbit / tracking_shot / static"}},{"type":"input","field":"previousVideo","title":"续写源视频 URL（previous_video）","value":"","props":{"placeholder":"可选公网 HTTPS 视频链接"}},{"type":"input","field":"negativePrompt","title":"负向提示词","value":"","props":{"placeholder":"可选"}},{"type":"input","field":"seed","title":"随机种子（seed）","value":"","props":{"placeholder":"可选整数"}},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Oxygen（1）----
-    {"id":"oxygen-1.0","label":"oxygen-1.0","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","768p"]}],"rules":[{"type":"select","field":"quality","title":"画质档（quality）","value":"high","options":[{"label":"high","value":"high"},{"label":"normal","value":"normal"}]},{"type":"select","field":"promptEnhance","title":"提示词增强（prompt_enhance）","value":"refine","options":[{"label":"refine（润色扩写）","value":"refine"},{"label":"format（规整格式）","value":"format"},{"label":"none（原样使用）","value":"none"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
+    {"id":"oxygen-1.0","label":"oxygen-1.0","type":"video","mode":["text","singleImage","startEndRequired","endFrameOptional",["imageReference:9","videoReference:3","audioReference:3"]],"audio":true,"durationResolutionMap":[{"duration":[4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","768p"]}],"rules":[{"type":"select","field":"quality","title":"画质档（quality）","value":"high","options":[{"label":"high","value":"high"},{"label":"normal","value":"normal"}]},{"type":"select","field":"promptEnhance","title":"提示词增强（prompt_enhance）","value":"refine","options":[{"label":"refine（润色扩写）","value":"refine"},{"label":"format（规整格式）","value":"format"},{"label":"none（原样使用）","value":"none"}]},{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     // ---- 视频：Grok Imagine Video（3，需申请 GrokOfficial 分组）----
     {"id":"grok-imagine-video","label":"grok-imagine-video（需申请 GrokOfficial 分组）","type":"video","mode":["text","singleImage"],"audio":true,"durationResolutionMap":[{"duration":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p"]}],"rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
     {"id":"grok-imagine-video-1.5","label":"grok-imagine-video-1.5（需申请 GrokOfficial 分组）","type":"video","mode":["text","singleImage"],"audio":true,"durationResolutionMap":[{"duration":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"resolution":["480p","720p","1080p"]}],"rules":[{"type":"input","field":"extraInput","title":"额外参数（JSON）","value":"","props":{"type":"textarea","rows":2,"placeholder":"可选"}}]},
@@ -2169,27 +2202,27 @@ export default {
     const req = request as ReferencedVideoRequest;
     const model = req.model;
     if (model in seedanceSpecs) {
-      const task = buildSeedanceVideo(req);
+      const task = await buildSeedanceVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model, task.headers);
     }
     if (model === "wan3.0-video" || model === "wan3.0-video-prime" || model === "happywan" || model === "happywan-prime") {
-      const task = buildWan3OrHappyWanVideo(req);
+      const task = await buildWan3OrHappyWanVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model);
     }
     if (wan27TaskIds.has(model)) {
-      const task = buildWan27OrHappyHorseVideo(req);
+      const task = await buildWan27OrHappyHorseVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model, task.headers);
     }
     if (model === "MiniMax-H3" || model in hailuoProResolutions) {
-      const task = buildHailuoVideo(req);
+      const task = await buildHailuoVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model, {}, task.maxWaitMs);
     }
     if (model === "muse-video-2.0") {
-      const task = buildMuseVideo(req);
+      const task = await buildMuseVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model);
     }
     if (model === "oxygen-1.0") {
-      const task = buildOxygenVideo(req);
+      const task = await buildOxygenVideo(context, req);
       return submitAndPoll(context, task.endpointKind, "video", task.path, task.body, model);
     }
     if (model in grokVideoResolutions) {
