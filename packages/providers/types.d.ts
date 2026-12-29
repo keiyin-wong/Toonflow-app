@@ -30,6 +30,8 @@ interface ProviderModel<TRules extends readonly ProviderFormRule[] = readonly Pr
 interface ProviderFormRule {
   field: string;
   value: unknown;
+  /** 设置页可为当前项目单独填写此字段，留空沿用全局值；仅用于文本字段。 */
+  perProject?: boolean;
   [key: string]: unknown;
 }
 
@@ -91,6 +93,11 @@ interface ProviderTools {
   /** 提取供应商错误正文中的可读原因，并隐藏配置中的密钥和 URL 查询参数。 */
   errorMessage(value: unknown): string;
   hash: typeof Bun.hash;
+  /**
+   * 同一供应商内 key 相同的任务跨请求依次执行。每次请求都重新加载供应商源码，模块变量不共享，
+   * “先查找、没有再新建”这类不能并发的步骤用它排队。
+   */
+  serial<T>(key: string, task: () => Promise<T>): Promise<T>;
   image: typeof Bun.Image;
   /** 公共图片基础处理工具；供应商可在 processMedia 中按自身模型能力使用。 */
   media: {

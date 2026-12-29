@@ -144,6 +144,23 @@ function parseTaskData(value: unknown, config: Record<string, unknown>): Provide
   return data;
 }
 
+/** 供应商连接配置：projectConfigs 按工作目录单独保存部分字段，带上 directory 时覆盖全局值；不把其他项目的配置传给供应商。 */
+export function getMediaProviderConfig(id: string, directory?: string): Record<string, unknown> {
+  const record = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const { projectConfigs, ...config } = record(record(conf.get("settings", {}).mediaProviderConfigs)[id]);
+  return directory ? { ...config, ...record(record(projectConfigs)[directory]) } : config;
+}
+
+// ACT: 供应商每次请求都在新 VM 中加载，模块变量不跨请求；排队状态放在宿主，仅协调当前进程。
+const serialTasks = new Map<string, Promise<unknown>>();
+function runSerially<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const next = (serialTasks.get(key) ?? Promise.resolve()).then(task, task);
+  serialTasks.set(key, next);
+  const clear = () => { if (serialTasks.get(key) === next) serialTasks.delete(key); };
+  next.then(clear, clear);
+  return next;
+}
+
 function createMediaTools(fetcher: typeof fetch = fetch): ProviderTools["media"] {
   async function bytes(input: MediaInput) {
     if (input.type === "base64") return Buffer.from(input.data.replace(/^data:[^;]+;base64,/, ""), "base64");
@@ -675,6 +692,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         return fetchRequest(input, { ...init, signal: requestSignal ? AbortSignal.any([signal, requestSignal]) : signal });
       }, { preconnect: fetchRequest.preconnect }) as typeof fetch : fetchRequest,
       hash: Bun.hash,
+      serial: (key, task) => runSerially(`${id}:${key}`, task),
       errorMessage: (value: unknown) => mediaErrorMessage(value, providerConfig),
       image: Bun.Image,
       media: createMediaTools(fetchRequest),

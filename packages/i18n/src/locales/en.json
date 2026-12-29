@@ -4140,5 +4140,7 @@
   "正在搜索…首次使用需要先下载 yt-dlp（约 24 MB），请稍等。": "Searching… The first search downloads yt-dlp (about 24 MB), please wait.",
   "正在下载音频": "Downloading audio",
   "边缘模糊": "Edge blur",
-  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": "How soft the edges of the frame get while the centre stays sharp. Good for a dreamy, soft-focus flashback look."
+  "画面四周变虚的程度，中心保持清晰；适合回忆、梦境的柔焦感。": "How soft the edges of the frame get while the centre stays sharp. Good for a dreamy, soft-focus flashback look.",
+  "{0}（仅当前项目：{1}）": "{0} (current project only: {1})",
+  "留空则沿用上面的全局设置": "Leave blank to use the global setting above"
 }

@@ -4,9 +4,8 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import type { Provider, ProviderTaskData } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
-import conf from "@/utils/conf";
 import { getAccountProvider } from "@/utils/ai/provider";
-import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
+import { getMediaProvider, getMediaProviderConfig, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { beginGeneration, getProviderPrice } from "@/utils/media/billing";
 import { detectMimeType, readPriceReference } from "@/utils/media/priceReference";
@@ -62,10 +61,6 @@ function requireGenerationMode(task?: MediaGenerationTask) {
   } else if (task?.modelRouteCipher) {
     throw Object.assign(new Error("多租户模型路由尚未开启"), { status: 403 });
   }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 function imageOptions(value: unknown, pattern: RegExp) {
@@ -219,8 +214,7 @@ async function configuredProvider(request: MediaGenerationRequest, mediaType: "i
   }
   const info = await getMediaProvider(request.providerId);
   if (!resume && !info.models.some(model => model.id === request.modelId && model.type === mediaType)) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
-  const configurations = record(conf.get("settings", {}).mediaProviderConfigs);
-  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData);
+  const provider = await loadMediaProviderSource(info.source, getMediaProviderConfig(info.id, directory), signal, undefined, directory, saveTaskData);
   return { provider, request };
 }
 

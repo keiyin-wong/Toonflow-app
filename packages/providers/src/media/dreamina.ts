@@ -39,6 +39,7 @@ const rules = [
     field: "bridgeCanvasName" as const,
     title: "桥接画布名",
     value: "Toonflow",
+    perProject: true,
     props: { placeholder: "Dreamina 侧用于估价与生成的画布名称" },
   },
 ] as const;
@@ -178,14 +179,13 @@ async function bridge(context: ProviderContext): Promise<string> {
   const { bridgeCanvasName } = cfg(context);
   const key = bridgeKey(context);
   if (bridgeCache?.key === key) return bridgeCache.projectId;
-  const list = await cli<{ items?: { projectId?: string; name?: string }[] }>(context, ["canvas", "ls", "--limit", "50", "--format", "json"]);
-  const found = list.items?.find(item => item.projectId && item.name === bridgeCanvasName);
-  if (found?.projectId) {
-    bridgeCache = { projectId: found.projectId, key };
-    return found.projectId;
-  }
-  const created = await cli<{ project?: { projectId?: string } }>(context, ["canvas", "create", bridgeCanvasName, "--format", "json"]);
-  const projectId = created.project?.projectId;
+  const find = async () => {
+    const list = await cli<{ items?: { projectId?: string; name?: string }[] }>(context, ["canvas", "ls", "--limit", "50", "--format", "json"]);
+    return list.items?.find(item => item.projectId && item.name === bridgeCanvasName)?.projectId;
+  };
+  // 新画布名第一次使用时，同时生成的多个节点会各建一个同名画布；没找到时排队，轮到时再查一次。
+  const projectId = await find() ?? await context.tool.serial(key, async () => await find()
+    ?? (await cli<{ project?: { projectId?: string } }>(context, ["canvas", "create", bridgeCanvasName, "--format", "json"])).project?.projectId);
   if (!projectId) throw Object.assign(new Error("Dreamina 桥接画布创建失败：未返回 projectId"), { code: "MEDIA_TASK_FAILED" });
   bridgeCache = { projectId, key };
   return projectId;
@@ -518,7 +518,7 @@ function videoRefsAndPrompt(request: ReferencedVideoRequest, cliMode: "t2v" | "m
 export default {
   id: "dreamina",
   label: "即梦 Dreamina",
-  version: "1.3.0",
+  version: "1.4.0",
   readme: `## 即梦 Dreamina（本地 CLI）
 
 通过 [Dreamina Canvas CLI](https://dreamina.capcut.com/canvas-cli/install.ps1) 使用即梦的图片与视频模型，生成与计价使用你自己的即梦账号积分。
@@ -534,6 +534,7 @@ export default {
 - 估价：改参数时按当前模型与档位显示预计积分（Dreamina 官方报价，不生成、不扣费）；
 - 生成：真实扣积分，超过「单次生成积分上限」会自动停止并提示；
 - 生成结果同时会保存在 Dreamina 的桥接画布（可在即梦网页端查看与继续编辑）；
+- 每个项目可以用自己的桥接画布：先打开项目，再到本页填「桥接画布名（仅当前项目）」，留空则用全局的桥接画布名；
 - 「生成方式」选手动时，Toonflow 只把参考素材和参数放到桥接画布上（节点名「toonflow 待生成」），不扣积分；你在即梦网页打开桥接画布、按需开启 Unlimited 并点生成，完成后结果自动回到 Toonflow。网页生成失败可直接重试，Toonflow 会继续等待（最长 24 小时，可随时取消）。
 - 「深度动作捕捉」：选一段参考视频（最长 30 秒），输出同长度的深度视频，分辨率 480p / 720p（短边）。它不走生成方式设置，提交即运行（需要 CLI 1.4.0+）；提示词不会使用，随便填。`,
   rules,

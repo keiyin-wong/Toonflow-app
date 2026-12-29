@@ -16406,5 +16406,11 @@
   ],
   "请填写接口地址": [
     "packages/providerWeb/providerEditor.vue"
+  ],
+  "{0}（仅当前项目：{1}）": [
+    "apps/web/src/components/settings/panels/mediaModel/editProviderDialog.vue"
+  ],
+  "留空则沿用上面的全局设置": [
+    "apps/web/src/components/settings/panels/mediaModel/editProviderDialog.vue"
   ]
 }

@@ -13,6 +13,11 @@
     <div class="providerEditor">
       <messageMarkdown v-if="provider?.readme" class="providerReadme" :content="provider.readme" />
       <form-create v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
+      <el-form v-if="project && projectRules.length" labelPosition="top" :disabled="saving" @submit.prevent>
+        <el-form-item v-for="rule in projectRules" :key="rule.field" :label="`${rule.title}（仅当前项目：${project.name}）`">
+          <el-input v-model="projectValues[rule.field]" maxlength="200" placeholder="留空则沿用上面的全局设置" />
+        </el-form-item>
+      </el-form>
       <div class="modelHeader">
         <h4>模型配置 <el-text type="info">{{ models.length }}</el-text></h4>
         <el-button :icon="IconPlus" size="small" :disabled="saving" @click="editModel()">手动添加</el-button>
@@ -71,6 +76,7 @@ import { modelIcon } from "@toonflow/model-icons";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import type { MediaProvider, MediaProviderModel } from "@toonflow/provider-web/types";
 import { settings, saveSettings } from "@/stores/settings";
+import { useWorkspaceStore, type Project } from "@/stores/workspace";
 import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
 import providerTestPanel from "./providerTestPanel.vue";
 
@@ -86,6 +92,10 @@ const formApi = shallowRef<Api>();
 const formRules = shallowRef<ReturnType<typeof formCreate.copyRules>>([]);
 const formValues = ref<Record<string, unknown>>({});
 const formOptions = computed<Options>(() => ({ form: { labelPosition: "top", disabled: saving.value }, appendValue: false, submitBtn: false, resetBtn: false }));
+const workspaceStore = useWorkspaceStore();
+const project = shallowRef<Project | null>(null);
+const projectRules = computed(() => (provider?.rules ?? []).filter(rule => rule.perProject === true) as { field: string; title: string }[]);
+const projectValues = ref<Record<string, string>>({});
 const revision = ref("");
 const formError = ref("");
 const testVisible = ref(false);
@@ -113,11 +123,20 @@ watch(visible, isVisible => {
   editingModelIndex.value = undefined;
   const configs = settings.value.mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
   formRules.value = copyProviderRules(provider);
-  formValues.value = structuredClone(toRaw((provider && configs?.[provider.id]) ?? {}));
+  const { projectConfigs: _projectConfigs, ...savedConfig } = toRaw((provider && configs?.[provider.id]) ?? {});
+  formValues.value = structuredClone(savedConfig);
+  // 打开时固定当前项目，编辑途中切换项目也只保存到这一个。
+  project.value = workspaceStore.project;
+  const savedProject = readProjectConfigs(provider && configs?.[provider.id])[project.value?.directory ?? ""];
+  projectValues.value = Object.fromEntries(projectRules.value.map(rule => [rule.field, String(savedProject?.[rule.field] ?? "")]));
   revision.value = provider?.revision ?? "";
   models.value = JSON.parse(JSON.stringify(provider?.models ?? []));
 }, { immediate: true });
 onBeforeUnmount(() => testLoading?.abort());
+
+function readProjectConfigs(config?: Record<string, unknown>) {
+  return (config?.projectConfigs ?? {}) as Record<string, Record<string, unknown>>;
+}
 
 async function testModel(index: number) {
   const model = models.value[index];
@@ -205,6 +224,11 @@ async function saveModels() {
       if (configs !== undefined && (!configs || typeof configs !== "object" || Array.isArray(configs))) throw new Error("媒体供应商配置格式无效");
       const current = configs?.[providerId];
       if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) throw new Error("当前供应商配置格式无效");
+      if (project.value && projectRules.value.length) {
+        const values = Object.entries(projectValues.value).map(([field, value]) => [field, value.trim()]).filter(([, value]) => value);
+        const { [project.value.directory]: _previous, ...others } = readProjectConfigs(current);
+        config.projectConfigs = values.length ? { ...others, [project.value.directory]: Object.fromEntries(values) } : others;
+      }
       if (Object.entries(config).every(([field, value]) => JSON.stringify(value) === JSON.stringify(current?.[field]))) return;
       return { mediaProviderConfigs: { ...configs, [providerId]: { ...current, ...config } } };
     });
